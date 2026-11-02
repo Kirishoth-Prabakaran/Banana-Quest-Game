@@ -9,15 +9,23 @@ const EMPTY_FORM = {
   confirmPassword: '',
 }
 
+function getStoredPlayer() {
+  try {
+    const session = JSON.parse(sessionStorage.getItem('bananaQuestSession') || 'null')
+    return session?.accessToken && session.user?.email ? session.user : null
+  } catch {
+    return null
+  }
+}
+
 function App() {
   const [mode, setMode] = useState('register')
   const [form, setForm] = useState(EMPTY_FORM)
   const [message, setMessage] = useState('')
   const [messageType, setMessageType] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
-  const [loggedInEmail, setLoggedInEmail] = useState(
-    () => sessionStorage.getItem('bananaQuestEmail') || '',
-  )
+  const [player, setPlayer] = useState(getStoredPlayer)
+  const [dashboardView, setDashboardView] = useState('home')
 
   function updateForm(event) {
     setForm((currentForm) => ({
@@ -69,8 +77,8 @@ function App() {
           throw new Error('The login response did not include a valid session.')
         }
         sessionStorage.setItem('bananaQuestSession', JSON.stringify(result.session))
-        sessionStorage.setItem('bananaQuestEmail', result.session.user.email)
-        setLoggedInEmail(result.session.user.email)
+        setPlayer(result.session.user)
+        setDashboardView('home')
       }
 
       setMessageType('success')
@@ -90,21 +98,194 @@ function App() {
 
   function handleLogout() {
     sessionStorage.removeItem('bananaQuestSession')
-    sessionStorage.removeItem('bananaQuestEmail')
-    setLoggedInEmail('')
+    setPlayer(null)
+    setDashboardView('home')
     setMessageType('success')
     setMessage('You have logged out. Come back soon, explorer!')
   }
 
   const isRegistering = mode === 'register'
+  const playerName = player?.nickname || 'Explorer'
+
+  function renderDashboardContent() {
+    if (dashboardView === 'leaderboard') {
+      return (
+        <section className="dashboard-panel empty-state">
+          <span className="dashboard-panel-icon" aria-hidden="true">🏆</span>
+          <p className="dashboard-eyebrow">THE TOP EXPLORERS</p>
+          <h2>Leaderboard</h2>
+          <p>Scores will appear here after explorers start completing quizzes.</p>
+          <button className="dashboard-secondary-button" onClick={() => setDashboardView('home')} type="button">
+            Back to dashboard
+          </button>
+        </section>
+      )
+    }
+
+    if (dashboardView === 'profile') {
+      return (
+        <section className="dashboard-panel profile-panel">
+          <span className="dashboard-panel-icon" aria-hidden="true">🐼</span>
+          <p className="dashboard-eyebrow">YOUR EXPLORER CARD</p>
+          <h2>{playerName}</h2>
+          <p className="profile-email">{player.email}</p>
+          <div className="profile-detail">
+            <span>Current level</span>
+            <strong>Level 1 · Curious Cub</strong>
+          </div>
+          <div className="profile-detail">
+            <span>Quizzes completed</span>
+            <strong>0</strong>
+          </div>
+        </section>
+      )
+    }
+
+    if (dashboardView === 'levels') {
+      return (
+        <section className="dashboard-panel levels-panel">
+          <span className="dashboard-panel-icon" aria-hidden="true">⭐</span>
+          <p className="dashboard-eyebrow">YOUR LEARNING JOURNEY</p>
+          <h2>Level 1: Curious Cub</h2>
+          <p>Complete quizzes to earn stars and unlock your next level.</p>
+          <div className="progress-label">
+            <span>Level progress</span>
+            <strong>0 / 100 XP</strong>
+          </div>
+          <div
+            aria-label="0 percent progress toward Level 2"
+            className="progress-track"
+            role="progressbar"
+            aria-valuemax="100"
+            aria-valuemin="0"
+            aria-valuenow="0"
+          >
+            <span className="progress-fill" />
+          </div>
+          <p className="progress-caption">Your adventure is just getting started!</p>
+        </section>
+      )
+    }
+
+    if (dashboardView === 'play') {
+      return (
+        <section className="dashboard-panel empty-state">
+          <span className="dashboard-panel-icon" aria-hidden="true">🧩</span>
+          <p className="dashboard-eyebrow">QUIZ QUESTS</p>
+          <h2>Your first quest is coming soon!</h2>
+          <p>We’re getting your quiz adventures ready. Check back soon to play and earn XP.</p>
+          <button className="dashboard-secondary-button" onClick={() => setDashboardView('home')} type="button">
+            Back to dashboard
+          </button>
+        </section>
+      )
+    }
+
+    return (
+      <>
+        <section className="dashboard-welcome">
+          <div>
+            <p className="dashboard-eyebrow">YOUR ADVENTURE STARTS HERE</p>
+            <h1>Hi, {playerName} <span aria-hidden="true">👋</span></h1>
+            <p>Ready to explore, learn, and have some fun?</p>
+            <button className="dashboard-play-button" onClick={() => setDashboardView('play')} type="button">
+              <span aria-hidden="true">▶</span> Play a quiz
+            </button>
+          </div>
+          <div className="dashboard-welcome-panda" role="img" aria-label="Your panda quiz buddy">
+            🐼
+          </div>
+          <span className="welcome-sparkle welcome-sparkle-one" aria-hidden="true">✦</span>
+          <span className="welcome-sparkle welcome-sparkle-two" aria-hidden="true">✦</span>
+        </section>
+
+        <section aria-label="Your game stats" className="dashboard-stat-grid">
+          <article className="dashboard-stat-card">
+            <span className="stat-icon level-icon" aria-hidden="true">⭐</span>
+            <div><p>YOUR LEVEL</p><strong>Level 1</strong><span>Curious Cub</span></div>
+          </article>
+          <article className="dashboard-stat-card">
+            <span className="stat-icon quiz-icon" aria-hidden="true">🧩</span>
+            <div><p>QUIZZES PLAYED</p><strong>0</strong><span>Every expert starts somewhere!</span></div>
+          </article>
+          <article className="dashboard-stat-card">
+            <span className="stat-icon star-icon" aria-hidden="true">✨</span>
+            <div><p>STARS EARNED</p><strong>0</strong><span>Your first star is waiting</span></div>
+          </article>
+        </section>
+
+        <section className="dashboard-lower-grid">
+          <article className="dashboard-panel progress-panel">
+            <div className="panel-heading">
+              <div><p className="dashboard-eyebrow">KEEP GROWING</p><h2>Level progress</h2></div>
+              <span className="level-chip">LEVEL 1</span>
+            </div>
+            <div className="progress-label"><span>XP to next level</span><strong>0 / 100 XP</strong></div>
+            <div
+              aria-label="0 percent progress toward Level 2"
+              className="progress-track"
+              role="progressbar"
+              aria-valuemax="100"
+              aria-valuemin="0"
+              aria-valuenow="0"
+            >
+              <span className="progress-fill" />
+            </div>
+            <p className="progress-caption">Play quizzes to earn XP and level up!</p>
+          </article>
+
+          <button className="dashboard-panel leaderboard-card" onClick={() => setDashboardView('leaderboard')} type="button">
+            <span className="leaderboard-trophy" aria-hidden="true">🏆</span>
+            <span className="dashboard-eyebrow">FRIENDLY CHALLENGE</span>
+            <strong>Leaderboard</strong>
+            <span>See how explorers are doing</span>
+            <span className="leaderboard-arrow" aria-hidden="true">→</span>
+          </button>
+        </section>
+      </>
+    )
+  }
 
   return (
-    <main className="register-page">
+    <main className={`register-page${player ? ' dashboard-page' : ''}`}>
       <div className="sunburst" aria-hidden="true" />
       <div className="floating-fruit fruit-one" aria-hidden="true">🍌</div>
       <div className="floating-fruit fruit-two" aria-hidden="true">⭐</div>
       <div className="floating-fruit fruit-three" aria-hidden="true">🍊</div>
 
+      {player ? (
+        <section aria-label="Explorer dashboard" className="dashboard">
+          <header className="dashboard-header">
+            <a className="brand" href="/" aria-label="Banana Quest dashboard">
+              <span className="brand-icon" aria-hidden="true">🍌</span>
+              <span>banana quest</span>
+            </a>
+            <nav aria-label="Dashboard navigation" className="dashboard-nav">
+              {[
+                ['home', 'Home'],
+                ['play', 'Play'],
+                ['leaderboard', 'Leaderboard'],
+                ['levels', 'Levels'],
+                ['profile', 'Profile'],
+              ].map(([view, label]) => (
+                <button
+                  aria-current={dashboardView === view ? 'page' : undefined}
+                  className={`dashboard-nav-button${dashboardView === view ? ' active' : ''}`}
+                  key={view}
+                  onClick={() => setDashboardView(view)}
+                  type="button"
+                >
+                  {label}
+                </button>
+              ))}
+            </nav>
+            <button className="logout-button" onClick={handleLogout} type="button">Log out</button>
+          </header>
+          <div className="dashboard-content">
+            {renderDashboardContent()}
+          </div>
+        </section>
+      ) : (
       <section className="register-layout" aria-labelledby="welcome-heading">
         <div className="welcome-panel">
           <a className="brand" href="/" aria-label="Banana Quest home">
@@ -134,20 +315,6 @@ function App() {
         </div>
 
         <div className="form-card">
-          {loggedInEmail ? (
-            <div className="signed-in-panel">
-              <span className="step-badge">🎉 ADVENTURE UNLOCKED</span>
-              <h2>Welcome back!</h2>
-              <p className="signed-in-email">{loggedInEmail}</p>
-              <p className="signed-in-copy">
-                Your explorer is ready. Let&apos;s make today a smart one!
-              </p>
-              <button className="submit-button" onClick={handleLogout} type="button">
-                Log out
-              </button>
-            </div>
-          ) : (
-            <>
               <div className="auth-tabs" aria-label="Account options">
                 <button
                   aria-pressed={isRegistering}
@@ -268,10 +435,9 @@ function App() {
                 <span aria-hidden="true">🍌</span>
                 One small signup. One giant adventure.
               </div>
-            </>
-          )}
         </div>
       </section>
+      )}
 
       <footer className="page-footer">
         Made for curious minds <span aria-hidden="true">♥</span>
