@@ -3,6 +3,10 @@ const supabase = require('../config/supabase')
 
 const router = express.Router()
 
+function isAuthServiceUnavailable(error) {
+  return error?.name === 'AuthRetryableFetchError' || error?.status === 0
+}
+
 router.post('/register', async (request, response) => {
   const { nickname, email, password } = request.body || {}
 
@@ -53,6 +57,12 @@ router.post('/register', async (request, response) => {
   })
 
   if (error) {
+    if (isAuthServiceUnavailable(error)) {
+      return response.status(503).json({
+        message: 'Account services are temporarily unavailable. Please try again in a moment.',
+      })
+    }
+
     console.error('Account registration failed:', error.message)
     return response.status(400).json({
       message:
@@ -94,6 +104,12 @@ router.post('/login', async (request, response) => {
   })
 
   if (error) {
+    if (isAuthServiceUnavailable(error)) {
+      return response.status(503).json({
+        message: 'Account services are temporarily unavailable. Please try again in a moment.',
+      })
+    }
+
     if (error.code === 'email_not_confirmed') {
       return response.status(401).json({
         message: 'Please verify your email address before logging in.',
