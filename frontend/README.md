@@ -28,3 +28,11 @@ The backend exposes `POST /api/auth/register`, `POST /api/auth/login`, and
 `GET /api/health`. Login returns a Supabase session that the frontend keeps in
 the current browser tab's session storage. Never put a Supabase secret key in
 frontend code or commit real `.env` files.
+
+## Banana puzzle game
+
+The Play view runs a five-round timed puzzle challenge. The backend fetches
+each puzzle from the Banana API and keeps its solution server-side. The
+frontend receives only the image URL and a temporary puzzle ID, then submits
+the selected digit for checking. Correct answers earn points, including a
+small time bonus. Puzzle answers are single-use and expire after ten minutes.

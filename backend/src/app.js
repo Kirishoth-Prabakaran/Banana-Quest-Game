@@ -1,6 +1,7 @@
 const cors = require('cors')
 const express = require('express')
 const authRoutes = require('./routes/auth')
+const gameRoutes = require('./routes/game')
 
 const app = express()
 
@@ -16,6 +17,7 @@ app.get('/api/health', (_request, response) => {
 })
 
 app.use('/api/auth', authRoutes)
+app.use('/api/game', gameRoutes)
 
 app.use((_request, response) => {
   response.status(404).json({ message: 'That game API route was not found.' })
