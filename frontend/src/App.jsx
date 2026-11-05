@@ -5,6 +5,18 @@ const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000'
 const GAME_ROUNDS = 5
 const ROUND_SECONDS = 30
 const ANSWER_CHOICES = Array.from({ length: 10 }, (_, index) => index)
+const EMPTY_STATS = {
+  gamesPlayed: 0,
+  totalScore: 0,
+  bestScore: 0,
+  totalCorrect: 0,
+  bestStreak: 0,
+  rank: null,
+  level: 1,
+  levelName: 'Curious Cub',
+  xpIntoLevel: 0,
+  xpPerLevel: 500,
+}
 const EMPTY_FORM = {
   nickname: '',
   email: '',
@@ -12,13 +24,48 @@ const EMPTY_FORM = {
   confirmPassword: '',
 }
 
-function getStoredPlayer() {
+function getStoredSession() {
   try {
-    const session = JSON.parse(sessionStorage.getItem('bananaQuestSession') || 'null')
-    return session?.accessToken && session.user?.email ? session.user : null
+    return JSON.parse(sessionStorage.getItem('bananaQuestSession') || 'null')
   } catch {
     return null
   }
+}
+
+function getStoredPlayer() {
+  const session = getStoredSession()
+  return session?.accessToken && session.user?.email ? session.user : null
+}
+
+async function gameApi(path, options = {}) {
+  const session = getStoredSession()
+  if (!session?.accessToken) {
+    throw new Error('Your login session has expired. Please log in again.')
+  }
+
+  const response = await fetch(`${API_URL}/api/game${path}`, {
+    ...options,
+    headers: {
+      ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+      Authorization: `Bearer ${session.accessToken}`,
+      ...options.headers,
+    },
+  })
+  const result = await response.json()
+
+  if (!response.ok) {
+    throw new Error(result.message || 'The game request could not be completed.')
+  }
+
+  return result
+}
+
+async function fetchDashboardData() {
+  const [stats, leaderboard] = await Promise.all([
+    gameApi('/stats'),
+    gameApi('/leaderboard'),
+  ])
+  return { stats, leaderboard: leaderboard.players }
 }
 
 function App() {
@@ -29,8 +76,14 @@ function App() {
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [player, setPlayer] = useState(getStoredPlayer)
   const [dashboardView, setDashboardView] = useState('home')
+  const [dashboardStats, setDashboardStats] = useState(EMPTY_STATS)
+  const [leaderboard, setLeaderboard] = useState([])
+  const [dashboardLoading, setDashboardLoading] = useState(() => Boolean(getStoredPlayer()))
+  const [dashboardError, setDashboardError] = useState('')
   const [gameStatus, setGameStatus] = useState('idle')
   const [gameError, setGameError] = useState('')
+  const [gameId, setGameId] = useState(null)
+  const [gameSummaryMessage, setGameSummaryMessage] = useState('')
   const [puzzle, setPuzzle] = useState(null)
   const [currentRound, setCurrentRound] = useState(1)
   const [remainingTime, setRemainingTime] = useState(ROUND_SECONDS)
@@ -60,6 +113,47 @@ function App() {
 
     return () => clearTimeout(timer)
   }, [answerFeedback, gameStatus, isCheckingAnswer, remainingTime])
+
+  useEffect(() => {
+    if (!player) return undefined
+
+    let active = true
+    fetchDashboardData()
+      .then(({ stats, leaderboard: players }) => {
+        if (!active) return
+        setDashboardStats(stats)
+        setLeaderboard(players)
+      })
+      .catch((error) => {
+        if (active) setDashboardError(error.message)
+      })
+      .finally(() => {
+        if (active) setDashboardLoading(false)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [player])
+
+  async function refreshDashboardData() {
+    const { stats, leaderboard: players } = await fetchDashboardData()
+    setDashboardStats(stats)
+    setLeaderboard(players)
+    setDashboardError('')
+  }
+
+  async function retryDashboardData() {
+    setDashboardLoading(true)
+    setDashboardError('')
+    try {
+      await refreshDashboardData()
+    } catch (error) {
+      setDashboardError(error.message)
+    } finally {
+      setDashboardLoading(false)
+    }
+  }
 
   function updateForm(event) {
     setForm((currentForm) => ({
@@ -111,6 +205,8 @@ function App() {
           throw new Error('The login response did not include a valid session.')
         }
         sessionStorage.setItem('bananaQuestSession', JSON.stringify(result.session))
+        setDashboardLoading(true)
+        setDashboardError('')
         setPlayer(result.session.user)
         setDashboardView('home')
       }
@@ -134,11 +230,23 @@ function App() {
     sessionStorage.removeItem('bananaQuestSession')
     setPlayer(null)
     setDashboardView('home')
+    setDashboardStats(EMPTY_STATS)
+    setLeaderboard([])
+    setDashboardLoading(false)
     setMessageType('success')
     setMessage('You have logged out. Come back soon, explorer!')
   }
 
-  async function loadPuzzle(round) {
+  function showGameRequestError(error) {
+    setGameError(
+      error instanceof TypeError
+        ? 'We could not reach the game server. Please try again.'
+        : error.message,
+    )
+    setGameStatus('error')
+  }
+
+  async function loadNextPuzzle() {
     setGameStatus('loading')
     setGameError('')
     setPuzzle(null)
@@ -146,37 +254,44 @@ function App() {
     setSelectedAnswer('')
 
     try {
-      const response = await fetch(`${API_URL}/api/game/puzzle`)
-      const result = await response.json()
-
-      if (!response.ok) {
-        throw new Error(result.message || 'We could not load a puzzle.')
-      }
-      if (!result.puzzleId || !result.question) {
-        throw new Error('The game server returned an invalid puzzle.')
-      }
-
+      const result = await gameApi('/next', {
+        method: 'POST',
+        body: JSON.stringify({ gameId }),
+      })
       setPuzzle(result)
-      setCurrentRound(round)
+      setCurrentRound(result.round)
+      setScore(result.score)
+      setCorrectAnswers(result.correctAnswers)
+      setStreak(result.streak)
+      setBestStreak(result.bestStreak)
       setRemainingTime(ROUND_SECONDS)
       setGameStatus('playing')
     } catch (error) {
-      setGameError(
-        error instanceof TypeError
-          ? 'We could not reach the game server. Please try again.'
-          : error.message,
-      )
-      setGameStatus('error')
+      showGameRequestError(error)
     }
   }
 
-  function startGame() {
+  async function startGame() {
     setScore(0)
     setCorrectAnswers(0)
     setStreak(0)
     setBestStreak(0)
     setCurrentRound(1)
-    loadPuzzle(1)
+    setGameId(null)
+    setGameSummaryMessage('')
+    setGameStatus('loading')
+    setGameError('')
+
+    try {
+      const result = await gameApi('/start', { method: 'POST' })
+      setGameId(result.gameId)
+      setPuzzle(result)
+      setCurrentRound(result.round)
+      setRemainingTime(ROUND_SECONDS)
+      setGameStatus('playing')
+    } catch (error) {
+      showGameRequestError(error)
+    }
   }
 
   async function submitPuzzleAnswer(event) {
@@ -195,33 +310,25 @@ function App() {
     setGameError('')
 
     try {
-      const response = await fetch(`${API_URL}/api/game/answer`, {
+      const result = await gameApi('/answer', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          gameId,
           puzzleId: puzzle.puzzleId,
           answer: Number(selectedAnswer),
         }),
       })
-      const result = await response.json()
-
-      if (!response.ok) {
-        throw new Error(result.message || 'We could not check that answer.')
-      }
-
-      const points = result.correct ? 100 + remainingTime * 2 : 0
-      const nextStreak = result.correct ? streak + 1 : 0
-      setScore((total) => total + points)
-      setCorrectAnswers((total) => total + Number(result.correct))
-      setStreak(nextStreak)
-      setBestStreak((best) => Math.max(best, nextStreak))
-      setAnswerFeedback({ correct: result.correct, points, timedOut: false })
+      setScore(result.score)
+      setCorrectAnswers(result.correctAnswers)
+      setStreak(result.streak)
+      setBestStreak(result.bestStreak)
+      setAnswerFeedback({
+        correct: result.correct,
+        points: result.points,
+        timedOut: result.timedOut,
+      })
     } catch (error) {
-      setGameError(
-        error instanceof TypeError
-          ? 'We could not reach the game server. Please try again.'
-          : error.message,
-      )
+      setGameError(error.message)
     } finally {
       setIsCheckingAnswer(false)
     }
@@ -229,19 +336,50 @@ function App() {
 
   function continueGame() {
     if (currentRound === GAME_ROUNDS) {
-      setGameStatus('complete')
+      finishGame(true)
       return
     }
 
-    loadPuzzle(currentRound + 1)
+    loadNextPuzzle()
+  }
+
+  async function finishGame(showResults) {
+    setGameStatus('saving')
+    setGameError('')
+    try {
+      const result = await gameApi('/finish', {
+        method: 'POST',
+        body: JSON.stringify({ gameId }),
+      })
+      setGameSummaryMessage(
+        result.saved
+          ? 'Your score was saved to your explorer record.'
+          : 'Play at least one complete round to save a score.',
+      )
+      setGameStatus(showResults ? 'complete' : 'idle')
+      if (!showResults) {
+        setGameId(null)
+        setPuzzle(null)
+        setAnswerFeedback(null)
+        setSelectedAnswer('')
+      }
+      retryDashboardData()
+    } catch (error) {
+      setGameError(
+        error instanceof TypeError
+          ? 'We could not reach the game server. Please try saving again.'
+          : error.message,
+      )
+      setGameStatus(showResults ? 'complete' : 'playing')
+    }
   }
 
   function stopGame() {
-    setGameStatus('idle')
-    setPuzzle(null)
-    setAnswerFeedback(null)
-    setSelectedAnswer('')
-    setGameError('')
+    if (!gameId) {
+      setGameStatus('idle')
+      return
+    }
+    finishGame(false)
   }
 
   const isRegistering = mode === 'register'
@@ -260,6 +398,7 @@ function App() {
             <span>⏱️ 30 seconds each</span>
             <span>⭐ Up to 160 points each</span>
           </div>
+          {gameSummaryMessage && <p className="game-save-message">{gameSummaryMessage}</p>}
           <button className="dashboard-play-button" onClick={startGame} type="button">
             <span aria-hidden="true">▶</span> Start the quest
           </button>
@@ -277,14 +416,24 @@ function App() {
       )
     }
 
+    if (gameStatus === 'saving') {
+      return (
+        <section aria-live="polite" className="game-panel game-message">
+          <span className="dashboard-panel-icon" aria-hidden="true">💾</span>
+          <h2>Saving your explorer score...</h2>
+          <p>Your completed rounds are being added to your game record.</p>
+        </section>
+      )
+    }
+
     if (gameStatus === 'error') {
       return (
         <section aria-live="polite" className="game-panel game-message">
           <span className="dashboard-panel-icon" aria-hidden="true">🌧️</span>
           <h2>We hit a banana peel</h2>
           <p className="game-error">{gameError}</p>
-          <button className="dashboard-play-button" onClick={() => loadPuzzle(currentRound)} type="button">
-            Try loading the puzzle again
+          <button className="dashboard-play-button" onClick={gameId ? loadNextPuzzle : startGame} type="button">
+            Try again
           </button>
         </section>
       )
@@ -297,12 +446,19 @@ function App() {
           <p className="dashboard-eyebrow">QUEST COMPLETE</p>
           <h2>{correctAnswers >= 3 ? 'Amazing exploring!' : 'Great effort, explorer!'}</h2>
           <p>You solved <strong>{correctAnswers}</strong> out of {GAME_ROUNDS} puzzles and earned <strong>{score}</strong> points.</p>
+          {gameError && <p className="game-error" role="alert">{gameError}</p>}
+          {gameSummaryMessage && <p className="game-save-message">{gameSummaryMessage}</p>}
           <div className="game-result-stats">
             <div><strong>{score}</strong><span>Total points</span></div>
             <div><strong>{correctAnswers}/{GAME_ROUNDS}</strong><span>Correct answers</span></div>
             <div><strong>{bestStreak}</strong><span>Best streak</span></div>
           </div>
           <div className="game-result-actions">
+            {gameError && (
+              <button className="dashboard-secondary-button" onClick={() => finishGame(true)} type="button">
+                Retry saving
+              </button>
+            )}
             <button className="dashboard-play-button" onClick={startGame} type="button">
               Play again
             </button>
@@ -403,14 +559,62 @@ function App() {
   function renderDashboardContent() {
     if (dashboardView === 'leaderboard') {
       return (
-        <section className="dashboard-panel empty-state">
-          <span className="dashboard-panel-icon" aria-hidden="true">🏆</span>
-          <p className="dashboard-eyebrow">THE TOP EXPLORERS</p>
-          <h2>Leaderboard</h2>
-          <p>Scores will appear here after explorers start completing quizzes.</p>
-          <button className="dashboard-secondary-button" onClick={() => setDashboardView('home')} type="button">
-            Back to dashboard
-          </button>
+        <section className="dashboard-panel leaderboard-panel">
+          <div className="panel-heading">
+            <div>
+              <p className="dashboard-eyebrow">THE TOP EXPLORERS</p>
+              <h2>Leaderboard</h2>
+            </div>
+            <button className="dashboard-secondary-button" onClick={retryDashboardData} type="button">
+              Refresh
+            </button>
+          </div>
+          <p className="leaderboard-description">Players are ranked by their total points from saved quests.</p>
+          {dashboardLoading ? (
+            <p className="dashboard-load-message">Loading explorer rankings...</p>
+          ) : dashboardError ? (
+            <p className="dashboard-load-message">Rankings are temporarily unavailable. Use Refresh to try again.</p>
+          ) : leaderboard.length === 0 ? (
+            <div className="leaderboard-empty">
+              <span aria-hidden="true">🌱</span>
+              <p>No scores yet. Finish a Banana Quest to claim the first spot!</p>
+              <button className="dashboard-play-button" onClick={() => setDashboardView('play')} type="button">
+                Play a quiz
+              </button>
+            </div>
+          ) : (
+            <div className="leaderboard-table-wrap">
+              <table className="leaderboard-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Rank</th>
+                    <th scope="col">Explorer</th>
+                    <th scope="col">Quests</th>
+                    <th scope="col">Correct</th>
+                    <th scope="col">Total score</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {leaderboard.map((entry) => (
+                    <tr className={entry.userId === player.id ? 'current-player-row' : ''} key={entry.userId}>
+                      <td>
+                        <span className={`rank-badge${entry.rank <= 3 ? ` rank-${entry.rank}` : ''}`}>
+                          {entry.rank <= 3 ? ['🥇', '🥈', '🥉'][entry.rank - 1] : entry.rank}
+                        </span>
+                      </td>
+                      <td>
+                        {entry.nickname}
+                        {entry.userId === player.id && <span className="you-badge">YOU</span>}
+                      </td>
+                      <td>{entry.gamesPlayed}</td>
+                      <td>{entry.totalCorrect}</td>
+                      <td><strong>{entry.totalScore}</strong></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </section>
       )
     }
@@ -424,11 +628,19 @@ function App() {
           <p className="profile-email">{player.email}</p>
           <div className="profile-detail">
             <span>Current level</span>
-            <strong>Level 1 · Curious Cub</strong>
+            <strong>Level {dashboardStats.level} · {dashboardStats.levelName}</strong>
           </div>
           <div className="profile-detail">
-            <span>Quizzes completed</span>
-            <strong>0</strong>
+            <span>Quests completed</span>
+            <strong>{dashboardStats.gamesPlayed}</strong>
+          </div>
+          <div className="profile-detail">
+            <span>Total score</span>
+            <strong>{dashboardStats.totalScore} points</strong>
+          </div>
+          <div className="profile-detail">
+            <span>Leaderboard rank</span>
+            <strong>{dashboardStats.rank ? `#${dashboardStats.rank}` : 'Unranked'}</strong>
           </div>
         </section>
       )
@@ -439,23 +651,25 @@ function App() {
         <section className="dashboard-panel levels-panel">
           <span className="dashboard-panel-icon" aria-hidden="true">⭐</span>
           <p className="dashboard-eyebrow">YOUR LEARNING JOURNEY</p>
-          <h2>Level 1: Curious Cub</h2>
-          <p>Complete quizzes to earn stars and unlock your next level.</p>
+          <h2>Level {dashboardStats.level}: {dashboardStats.levelName}</h2>
+          <p>You have earned {dashboardStats.totalScore} total points across {dashboardStats.gamesPlayed} quests.</p>
           <div className="progress-label">
-            <span>Level progress</span>
-            <strong>0 / 100 XP</strong>
+            <span>Progress to level {dashboardStats.level + 1}</span>
+            <strong>{dashboardStats.xpIntoLevel} / {dashboardStats.xpPerLevel} XP</strong>
           </div>
           <div
-            aria-label="0 percent progress toward Level 2"
+            aria-label={`${Math.round((dashboardStats.xpIntoLevel / dashboardStats.xpPerLevel) * 100)} percent progress toward next level`}
             className="progress-track"
             role="progressbar"
-            aria-valuemax="100"
+            aria-valuemax={dashboardStats.xpPerLevel}
             aria-valuemin="0"
-            aria-valuenow="0"
+            aria-valuenow={dashboardStats.xpIntoLevel}
           >
-            <span className="progress-fill" />
+            <span className="progress-fill" style={{ width: `${(dashboardStats.xpIntoLevel / dashboardStats.xpPerLevel) * 100}%` }} />
           </div>
-          <p className="progress-caption">Your adventure is just getting started!</p>
+          <p className="progress-caption">
+            {dashboardStats.rank ? `You are ranked #${dashboardStats.rank} on the leaderboard.` : 'Finish a quest to earn your first ranking!'}
+          </p>
         </section>
       )
     }
@@ -485,36 +699,35 @@ function App() {
         <section aria-label="Your game stats" className="dashboard-stat-grid">
           <article className="dashboard-stat-card">
             <span className="stat-icon level-icon" aria-hidden="true">⭐</span>
-            <div><p>YOUR LEVEL</p><strong>Level 1</strong><span>Curious Cub</span></div>
+            <div><p>YOUR LEVEL</p><strong>Level {dashboardStats.level}</strong><span>{dashboardStats.levelName}</span></div>
           </article>
           <article className="dashboard-stat-card">
             <span className="stat-icon quiz-icon" aria-hidden="true">🧩</span>
-            <div><p>QUIZZES PLAYED</p><strong>0</strong><span>Every expert starts somewhere!</span></div>
+            <div><p>QUIZZES PLAYED</p><strong>{dashboardStats.gamesPlayed}</strong><span>{dashboardStats.rank ? `Leaderboard rank #${dashboardStats.rank}` : 'Finish a quest to be ranked'}</span></div>
           </article>
           <article className="dashboard-stat-card">
             <span className="stat-icon star-icon" aria-hidden="true">✨</span>
-            <div><p>STARS EARNED</p><strong>0</strong><span>Your first star is waiting</span></div>
+            <div><p>TOTAL SCORE</p><strong>{dashboardStats.totalScore}</strong><span>Best quest: {dashboardStats.bestScore} points</span></div>
           </article>
         </section>
-
         <section className="dashboard-lower-grid">
           <article className="dashboard-panel progress-panel">
             <div className="panel-heading">
               <div><p className="dashboard-eyebrow">KEEP GROWING</p><h2>Level progress</h2></div>
-              <span className="level-chip">LEVEL 1</span>
+              <span className="level-chip">LEVEL {dashboardStats.level}</span>
             </div>
-            <div className="progress-label"><span>XP to next level</span><strong>0 / 100 XP</strong></div>
+            <div className="progress-label"><span>XP to next level</span><strong>{dashboardStats.xpIntoLevel} / {dashboardStats.xpPerLevel} XP</strong></div>
             <div
-              aria-label="0 percent progress toward Level 2"
+              aria-label={`${Math.round((dashboardStats.xpIntoLevel / dashboardStats.xpPerLevel) * 100)} percent progress toward next level`}
               className="progress-track"
               role="progressbar"
-              aria-valuemax="100"
+              aria-valuemax={dashboardStats.xpPerLevel}
               aria-valuemin="0"
-              aria-valuenow="0"
+              aria-valuenow={dashboardStats.xpIntoLevel}
             >
-              <span className="progress-fill" />
+              <span className="progress-fill" style={{ width: `${(dashboardStats.xpIntoLevel / dashboardStats.xpPerLevel) * 100}%` }} />
             </div>
-            <p className="progress-caption">Play quizzes to earn XP and level up!</p>
+            <p className="progress-caption">Best streak: {dashboardStats.bestStreak} correct in a row.</p>
           </article>
 
           <button className="dashboard-panel leaderboard-card" onClick={() => setDashboardView('leaderboard')} type="button">
@@ -565,6 +778,14 @@ function App() {
             <button className="logout-button" onClick={handleLogout} type="button">Log out</button>
           </header>
           <div className="dashboard-content">
+            {dashboardError && (
+              <p className="dashboard-load-error" role="alert">
+                {dashboardError}{' '}
+                <button className="dashboard-inline-retry" onClick={retryDashboardData} type="button">
+                  Retry
+                </button>
+              </p>
+            )}
             {renderDashboardContent()}
           </div>
         </section>

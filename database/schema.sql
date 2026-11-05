@@ -162,3 +162,65 @@ grant select on table public.register to authenticated;
 revoke all on sequence public.register_player_id_seq from public, anon, authenticated;
 revoke all on function public.generate_player_id() from public, anon, authenticated;
 revoke all on function public.create_profile_for_new_user() from public, anon, authenticated;
+
+-- Step 7: Store completed game attempts for dashboard stats and rankings.
+create table if not exists public.game_scores (
+  game_id uuid primary key,
+  user_id uuid not null references auth.users (id) on delete cascade,
+  nickname text not null
+    check (
+      nickname = btrim(nickname)
+      and char_length(nickname) between 2 and 20
+      and nickname !~ '[^[:alnum:] _-]'
+    ),
+  score integer not null check (score >= 0),
+  correct_answers integer not null check (correct_answers between 0 and 5),
+  rounds_played integer not null check (rounds_played between 1 and 5),
+  best_streak integer not null check (best_streak between 0 and 5),
+  created_at timestamptz not null default now()
+);
+
+alter table public.game_scores enable row level security;
+revoke all on table public.game_scores from public, anon, authenticated;
+grant all on table public.game_scores to service_role;
+
+-- The API uses the backend-only service key to write validated scores and
+-- expose only the aggregate player stats and leaderboard.
+create or replace view public.player_rankings
+with (security_invoker = true)
+as
+select
+  user_id,
+  max(nickname) as nickname,
+  count(*)::integer as games_played,
+  sum(score)::bigint as total_score,
+  max(score)::integer as best_score,
+  sum(correct_answers)::integer as total_correct,
+  max(best_streak)::integer as best_streak
+from public.game_scores
+group by user_id;
+
+revoke all on table public.player_rankings from public, anon, authenticated;
+grant select on table public.player_rankings to service_role;
+
+create or replace function public.get_player_rank(target_user_id uuid)
+returns bigint
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select ranked.player_rank
+  from (
+    select
+      user_id,
+      row_number() over (
+        order by total_score desc, best_score desc, nickname asc, user_id asc
+      ) as player_rank
+    from public.player_rankings
+  ) as ranked
+  where ranked.user_id = target_user_id;
+$$;
+
+revoke all on function public.get_player_rank(uuid) from public, anon, authenticated;
+grant execute on function public.get_player_rank(uuid) to service_role;
