@@ -1,5 +1,6 @@
 const express = require('express')
 const supabase = require('../config/supabase')
+const getSupabaseAdmin = require('../config/supabaseAdmin')
 
 const router = express.Router()
 
@@ -140,6 +141,96 @@ router.post('/login', async (request, response) => {
         nickname: data.user.user_metadata?.nickname || 'Banana Explorer',
       },
     },
+  })
+})
+
+router.post('/forgot-password', async (request, response) => {
+  const { email } = request.body || {}
+
+  if (
+    typeof email !== 'string' ||
+    email.trim().length === 0 ||
+    email.trim().length > 254 ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
+  ) {
+    return response.status(400).json({ message: 'Please enter a valid email address.' })
+  }
+
+  const { error } = await supabase.auth.resetPasswordForEmail(
+    email.trim().toLowerCase(),
+    { redirectTo: process.env.FRONTEND_URL || 'http://localhost:5173' },
+  )
+
+  if (error) {
+    if (isAuthServiceUnavailable(error)) {
+      return response.status(503).json({
+        message: 'Account services are temporarily unavailable. Please try again in a moment.',
+      })
+    }
+
+    console.error('Password recovery request failed:', error.message)
+    return response.status(503).json({
+      message: 'We could not send a recovery email right now. Please try again later.',
+    })
+  }
+
+  return response.status(200).json({
+    message: 'If an account exists for that email, a password reset link is on its way.',
+  })
+})
+
+router.post('/reset-password', async (request, response) => {
+  const { accessToken, password } = request.body || {}
+
+  if (
+    typeof accessToken !== 'string' ||
+    accessToken.length === 0 ||
+    typeof password !== 'string' ||
+    password.length < 8 ||
+    password.length > 72
+  ) {
+    return response.status(400).json({
+      message: 'Use a valid reset link and a password between 8 and 72 characters.',
+    })
+  }
+
+  const { data, error: tokenError } = await supabase.auth.getUser(accessToken)
+  if (tokenError && isAuthServiceUnavailable(tokenError)) {
+    return response.status(503).json({
+      message: 'Account services are temporarily unavailable. Please try again in a moment.',
+    })
+  }
+  if (tokenError || !data.user) {
+    return response.status(400).json({
+      message: 'This password reset link is invalid or has expired. Request a new one.',
+    })
+  }
+
+  try {
+    const admin = getSupabaseAdmin()
+    const { error } = await admin.auth.admin.updateUserById(data.user.id, { password })
+
+    if (error) {
+      if (isAuthServiceUnavailable(error)) {
+        return response.status(503).json({
+          message: 'Account services are temporarily unavailable. Please try again in a moment.',
+        })
+      }
+
+      console.error('Password update failed:', error.message)
+      return response.status(400).json({
+        message: 'We could not update that password. Please request a new reset link and try again.',
+      })
+    }
+  } catch (error) {
+    console.error('Could not update explorer password:', error.message)
+    return response.status(503).json({
+      message: 'We could not update your password right now. Please try again later.',
+    })
+  }
+
+  return response.status(200).json({
+    message: 'Your password has been updated. You can now log in with your new password.',
   })
 })
 

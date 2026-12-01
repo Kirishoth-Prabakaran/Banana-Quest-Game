@@ -228,6 +228,28 @@
   flex-direction: column;
 }
 
+.auth-text-button {
+  align-self: flex-start;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: #80621d;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 800;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.auth-text-button:hover {
+  color: #4f3c11;
+}
+
+.auth-back-button {
+  margin-top: 12px;
+}
+
 .form-card label {
   margin: 0 0 6px;
   color: #494055;
@@ -989,6 +1011,7 @@
 
 .game-topline {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -1014,6 +1037,16 @@
   color: #73510d;
   font-size: 1rem;
   font-weight: 900;
+}
+
+.game-lives {
+  padding: 10px 14px;
+  border-radius: 13px;
+  background: #ffebeb;
+  color: #a63d4d;
+  font-size: 0.9rem;
+  font-weight: 900;
+  white-space: nowrap;
 }
 
 .game-timer-track {

@@ -4,6 +4,7 @@ import './App.css'
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000'
 const GAME_ROUNDS = 5
 const ROUND_SECONDS = 30
+const MAX_LIVES = 3
 const ANSWER_CHOICES = Array.from({ length: 10 }, (_, index) => index)
 const EMPTY_STATS = {
   gamesPlayed: 0,
@@ -35,6 +36,15 @@ function getStoredSession() {
 function getStoredPlayer() {
   const session = getStoredSession()
   return session?.accessToken && session.user?.email ? session.user : null
+}
+
+function getPasswordRecoveryToken() {
+  const params = new URLSearchParams(window.location.hash.slice(1))
+  return params.get('type') === 'recovery' ? params.get('access_token') : null
+}
+
+function hasPasswordRecoveryError() {
+  return new URLSearchParams(window.location.search).has('error')
 }
 
 async function gameApi(path, options = {}) {
@@ -69,10 +79,19 @@ async function fetchDashboardData() {
 }
 
 function App() {
-  const [mode, setMode] = useState('register')
+  const [recoveryToken, setRecoveryToken] = useState(getPasswordRecoveryToken)
+  const [mode, setMode] = useState(() => (
+    recoveryToken ? 'reset' : hasPasswordRecoveryError() ? 'login' : 'register'
+  ))
   const [form, setForm] = useState(EMPTY_FORM)
-  const [message, setMessage] = useState('')
-  const [messageType, setMessageType] = useState('')
+  const [message, setMessage] = useState(() => (
+    hasPasswordRecoveryError()
+      ? 'This password reset link is invalid or has expired. Request a new one.'
+      : ''
+  ))
+  const [messageType, setMessageType] = useState(() => (
+    hasPasswordRecoveryError() ? 'error' : ''
+  ))
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [player, setPlayer] = useState(getStoredPlayer)
   const [dashboardView, setDashboardView] = useState('home')
@@ -92,8 +111,15 @@ function App() {
   const [isCheckingAnswer, setIsCheckingAnswer] = useState(false)
   const [score, setScore] = useState(0)
   const [correctAnswers, setCorrectAnswers] = useState(0)
+  const [lives, setLives] = useState(MAX_LIVES)
   const [streak, setStreak] = useState(0)
   const [bestStreak, setBestStreak] = useState(0)
+
+  useEffect(() => {
+    if (recoveryToken || hasPasswordRecoveryError()) {
+      window.history.replaceState(null, '', window.location.pathname)
+    }
+  }, [recoveryToken])
 
   useEffect(() => {
     if (gameStatus !== 'playing' || answerFeedback || isCheckingAnswer) {
@@ -172,7 +198,10 @@ function App() {
     event.preventDefault()
     setMessage('')
 
-    if (mode === 'register' && form.password !== form.confirmPassword) {
+    if (
+      (mode === 'register' || mode === 'reset') &&
+      form.password !== form.confirmPassword
+    ) {
       setMessageType('error')
       setMessage('Those passwords do not match. Try again!')
       return
@@ -181,18 +210,29 @@ function App() {
     setIsSubmitting(true)
 
     try {
-      const response = await fetch(`${API_URL}/api/auth/${mode}`, {
+      const endpoint =
+        mode === 'forgot'
+          ? 'forgot-password'
+          : mode === 'reset'
+            ? 'reset-password'
+            : mode
+      const body =
+        mode === 'register'
+          ? {
+              nickname: form.nickname,
+              email: form.email,
+              password: form.password,
+            }
+          : mode === 'forgot'
+            ? { email: form.email }
+            : mode === 'reset'
+              ? { accessToken: recoveryToken, password: form.password }
+              : { email: form.email, password: form.password }
+
+      const response = await fetch(`${API_URL}/api/auth/${endpoint}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(
-          mode === 'register'
-            ? {
-                nickname: form.nickname,
-                email: form.email,
-                password: form.password,
-              }
-            : { email: form.email, password: form.password },
-        ),
+        body: JSON.stringify(body),
       })
       const result = await response.json()
 
@@ -214,6 +254,13 @@ function App() {
       setMessageType('success')
       setMessage(result.message)
       setForm(EMPTY_FORM)
+      if (mode === 'reset') {
+        sessionStorage.removeItem('bananaQuestSession')
+        setPlayer(null)
+        setDashboardLoading(false)
+        setRecoveryToken(null)
+        setMode('login')
+      }
     } catch (error) {
       setMessageType('error')
       setMessage(
@@ -262,6 +309,7 @@ function App() {
       setCurrentRound(result.round)
       setScore(result.score)
       setCorrectAnswers(result.correctAnswers)
+      setLives(result.lives)
       setStreak(result.streak)
       setBestStreak(result.bestStreak)
       setRemainingTime(ROUND_SECONDS)
@@ -274,6 +322,7 @@ function App() {
   async function startGame() {
     setScore(0)
     setCorrectAnswers(0)
+    setLives(MAX_LIVES)
     setStreak(0)
     setBestStreak(0)
     setCurrentRound(1)
@@ -287,6 +336,7 @@ function App() {
       setGameId(result.gameId)
       setPuzzle(result)
       setCurrentRound(result.round)
+      setLives(result.lives)
       setRemainingTime(ROUND_SECONDS)
       setGameStatus('playing')
     } catch (error) {
@@ -320,12 +370,14 @@ function App() {
       })
       setScore(result.score)
       setCorrectAnswers(result.correctAnswers)
+      setLives(result.lives)
       setStreak(result.streak)
       setBestStreak(result.bestStreak)
       setAnswerFeedback({
         correct: result.correct,
         points: result.points,
         timedOut: result.timedOut,
+        canRetry: result.canRetry,
       })
     } catch (error) {
       setGameError(error.message)
@@ -334,7 +386,43 @@ function App() {
     }
   }
 
-  function continueGame() {
+  function retryCurrentPuzzle() {
+    setRemainingTime(ROUND_SECONDS)
+    setSelectedAnswer('')
+    setAnswerFeedback(null)
+    setGameError('')
+  }
+
+  async function continueGame() {
+    if (answerFeedback?.timedOut) {
+      setIsCheckingAnswer(true)
+      setGameError('')
+      try {
+        const result = await gameApi('/answer', {
+          method: 'POST',
+          body: JSON.stringify({
+            gameId,
+            puzzleId: puzzle.puzzleId,
+            answer: 0,
+          }),
+        })
+        setLives(result.lives)
+        setStreak(result.streak)
+        if (result.canRetry) {
+          retryCurrentPuzzle()
+          return
+        }
+      } catch (error) {
+        setGameError(error.message)
+        return
+      } finally {
+        setIsCheckingAnswer(false)
+      }
+    } else if (answerFeedback?.canRetry) {
+      retryCurrentPuzzle()
+      return
+    }
+
     if (currentRound === GAME_ROUNDS) {
       finishGame(true)
       return
@@ -383,6 +471,8 @@ function App() {
   }
 
   const isRegistering = mode === 'register'
+  const isRequestingReset = mode === 'forgot'
+  const isResettingPassword = mode === 'reset'
   const playerName = player?.nickname || 'Explorer'
 
   function renderGameContent() {
@@ -392,10 +482,11 @@ function App() {
           <span className="dashboard-panel-icon" aria-hidden="true">🍌</span>
           <p className="dashboard-eyebrow">THE BANANA BRAIN-TEASER</p>
           <h2>Ready for the Banana Quest?</h2>
-          <p>Solve five picture puzzles. You have 30 seconds for each one, and faster correct answers earn more points.</p>
+          <p>Solve five picture puzzles. Start with three lives, retry a quiz after a wrong answer while you have lives, and earn lives back by winning. You have 30 seconds for each attempt.</p>
           <div className="game-rules">
             <span>🧩 5 puzzles</span>
             <span>⏱️ 30 seconds each</span>
+            <span>❤️ Up to 3 lives</span>
             <span>⭐ Up to 160 points each</span>
           </div>
           {gameSummaryMessage && <p className="game-save-message">{gameSummaryMessage}</p>}
@@ -432,7 +523,11 @@ function App() {
           <span className="dashboard-panel-icon" aria-hidden="true">🌧️</span>
           <h2>We hit a banana peel</h2>
           <p className="game-error">{gameError}</p>
-          <button className="dashboard-play-button" onClick={gameId ? loadNextPuzzle : startGame} type="button">
+          <button
+            className="dashboard-play-button"
+            onClick={gameId ? (answerFeedback?.timedOut ? continueGame : loadNextPuzzle) : startGame}
+            type="button"
+          >
             Try again
           </button>
         </section>
@@ -482,6 +577,9 @@ function App() {
           <div aria-label={`Current score: ${score} points`} className="game-score">
             <span>⭐</span> {score}
           </div>
+          <div aria-label={`${lives} lives remaining`} className="game-lives">
+            <span aria-hidden="true">❤️</span> {lives}/{MAX_LIVES} lives
+          </div>
         </div>
 
         <div
@@ -524,15 +622,26 @@ function App() {
           {answerFeedback && (
             <p aria-live="polite" className={`answer-feedback${answerFeedback.correct ? ' correct' : ' incorrect'}`}>
               {answerFeedback.timedOut
-                ? 'Time’s up! Keep going, explorer.'
+                ? 'Time’s up!'
                 : answerFeedback.correct
-                  ? `Correct! You earned ${answerFeedback.points} points.`
-                  : 'Not quite, but keep going!'}
+                  ? `Correct! You earned ${answerFeedback.points} points. ${lives < MAX_LIVES ? 'You gained a life.' : 'You are at the life limit.'}`
+                  : `Not quite! ${lives} ${lives === 1 ? 'life' : 'lives'} remaining.`}
             </p>
           )}
           {answerFeedback ? (
-            <button className="dashboard-play-button game-action-button" onClick={continueGame} type="button">
-              {currentRound === GAME_ROUNDS ? 'See your results' : 'Next puzzle'}
+            <button
+              className="dashboard-play-button game-action-button"
+              disabled={isCheckingAnswer}
+              onClick={continueGame}
+              type="button"
+            >
+              {answerFeedback.canRetry
+                ? 'Retry this quiz'
+                : answerFeedback.timedOut && lives > 1
+                  ? 'Use a life and retry'
+                  : currentRound === GAME_ROUNDS
+                    ? 'See your results'
+                    : 'Next puzzle'}
             </button>
           ) : (
             <button
@@ -749,7 +858,7 @@ function App() {
       <div className="floating-fruit fruit-two" aria-hidden="true">⭐</div>
       <div className="floating-fruit fruit-three" aria-hidden="true">🍊</div>
 
-      {player ? (
+      {player && !isResettingPassword ? (
         <section aria-label="Explorer dashboard" className="dashboard">
           <header className="dashboard-header">
             <a className="brand" href="/" aria-label="Banana Quest dashboard">
@@ -819,6 +928,7 @@ function App() {
         </div>
 
         <div className="form-card">
+          {!isRequestingReset && !isResettingPassword && (
               <div className="auth-tabs" aria-label="Account options">
                 <button
                   aria-pressed={isRegistering}
@@ -837,16 +947,33 @@ function App() {
                   Log in
                 </button>
               </div>
+          )}
 
               <div className="card-heading">
                 <span className="step-badge">
-                  {isRegistering ? '🌟 YOUR ADVENTURE STARTS HERE' : '🐼 YOUR ADVENTURE CONTINUES'}
+                  {isRegistering
+                    ? '🌟 YOUR ADVENTURE STARTS HERE'
+                    : isRequestingReset || isResettingPassword
+                      ? '🔐 ACCOUNT RECOVERY'
+                      : '🐼 YOUR ADVENTURE CONTINUES'}
                 </span>
-                <h2>{isRegistering ? 'Create your explorer' : 'Welcome back, explorer!'}</h2>
+                <h2>
+                  {isRegistering
+                    ? 'Create your explorer'
+                    : isRequestingReset
+                      ? 'Reset your password'
+                      : isResettingPassword
+                        ? 'Choose a new password'
+                        : 'Welcome back, explorer!'}
+                </h2>
                 <p>
                   {isRegistering
                     ? 'Pick a nickname, then you’re ready to go!'
-                    : 'Log in and hop back into the fun.'}
+                    : isRequestingReset
+                      ? 'Enter your email and we’ll send a secure reset link if there’s an account for it.'
+                      : isResettingPassword
+                        ? 'Choose a new password for your explorer account.'
+                        : 'Log in and hop back into the fun.'}
                 </p>
               </div>
 
@@ -868,35 +995,51 @@ function App() {
                   </>
                 )}
 
-                <label htmlFor="email">Email address</label>
-                <input
-                  autoComplete="email"
-                  id="email"
-                  name="email"
-                  onChange={updateForm}
-                  placeholder="you@example.com"
-                  required
-                  type="email"
-                  value={form.email}
-                />
-
-                <label htmlFor="password">{isRegistering ? 'Make a password' : 'Password'}</label>
-                <input
-                  autoComplete={isRegistering ? 'new-password' : 'current-password'}
-                  id="password"
-                  maxLength={72}
-                  minLength={8}
-                  name="password"
-                  onChange={updateForm}
-                  placeholder={isRegistering ? 'At least 8 characters' : 'Your password'}
-                  required
-                  type="password"
-                  value={form.password}
-                />
-
-                {isRegistering && (
+                {!isResettingPassword && (
                   <>
-                    <label htmlFor="confirmPassword">Type it one more time</label>
+                    <label htmlFor="email">Email address</label>
+                    <input
+                      autoComplete="email"
+                      id="email"
+                      name="email"
+                      onChange={updateForm}
+                      placeholder="you@example.com"
+                      required
+                      type="email"
+                      value={form.email}
+                    />
+                  </>
+                )}
+
+                {!isRequestingReset && (
+                  <>
+                    <label htmlFor="password">
+                      {isResettingPassword
+                        ? 'New password'
+                        : isRegistering
+                          ? 'Make a password'
+                          : 'Password'}
+                    </label>
+                    <input
+                      autoComplete={isResettingPassword || isRegistering ? 'new-password' : 'current-password'}
+                      id="password"
+                      maxLength={72}
+                      minLength={8}
+                      name="password"
+                      onChange={updateForm}
+                      placeholder={isRegistering || isResettingPassword ? 'At least 8 characters' : 'Your password'}
+                      required
+                      type="password"
+                      value={form.password}
+                    />
+                  </>
+                )}
+
+                {(isRegistering || isResettingPassword) && (
+                  <>
+                    <label htmlFor="confirmPassword">
+                      {isResettingPassword ? 'Confirm your new password' : 'Type it one more time'}
+                    </label>
                     <input
                       autoComplete="new-password"
                       id="confirmPassword"
@@ -904,25 +1047,45 @@ function App() {
                       minLength={8}
                       name="confirmPassword"
                       onChange={updateForm}
-                      placeholder="Your password again"
+                      placeholder={isResettingPassword ? 'New password again' : 'Your password again'}
                       required
                       type="password"
                       value={form.confirmPassword}
                     />
-                    <p className="privacy-note">
-                      Please ask a grown-up before sharing personal information online.
-                    </p>
+                    {isRegistering && (
+                      <p className="privacy-note">
+                        Please ask a grown-up before sharing personal information online.
+                      </p>
+                    )}
                   </>
+                )}
+
+                {mode === 'login' && (
+                  <button
+                    className="auth-text-button"
+                    onClick={() => changeMode('forgot')}
+                    type="button"
+                  >
+                    Forgot password?
+                  </button>
                 )}
 
                 <button className="submit-button" disabled={isSubmitting} type="submit">
                   {isSubmitting
-                    ? isRegistering
-                      ? 'Making your explorer...'
-                      : 'Finding your explorer...'
-                    : isRegistering
-                      ? 'Let’s play!'
-                      : 'Log in and play!'}
+                    ? isRequestingReset
+                      ? 'Sending reset link...'
+                      : isResettingPassword
+                        ? 'Updating password...'
+                        : isRegistering
+                          ? 'Making your explorer...'
+                          : 'Finding your explorer...'
+                    : isRequestingReset
+                      ? 'Send reset link'
+                      : isResettingPassword
+                        ? 'Save new password'
+                        : isRegistering
+                          ? 'Let’s play!'
+                          : 'Log in and play!'}
                   <span aria-hidden="true"> →</span>
                 </button>
 
@@ -934,6 +1097,19 @@ function App() {
                   {message}
                 </p>
               </form>
+
+              {(isRequestingReset || isResettingPassword) && (
+                <button
+                  className="auth-text-button auth-back-button"
+                  onClick={() => {
+                    setRecoveryToken(null)
+                    changeMode('login')
+                  }}
+                  type="button"
+                >
+                  Back to log in
+                </button>
+              )}
 
               <div className="card-footer">
                 <span aria-hidden="true">🍌</span>

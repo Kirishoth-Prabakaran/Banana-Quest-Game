@@ -7,6 +7,7 @@ const router = express.Router()
 const BANANA_API_URL = 'https://marcconrad.com/uob/banana/api.php?out=json&base64=no'
 const GAME_ROUNDS = 5
 const ROUND_SECONDS = 30
+const MAX_LIVES = 3
 const GAME_LIFETIME_MS = 2 * 60 * 60 * 1000
 const activeGames = new Map()
 
@@ -128,6 +129,7 @@ function publicGame(game) {
     rounds: GAME_ROUNDS,
     score: game.score,
     correctAnswers: game.correctAnswers,
+    lives: game.lives,
     streak: game.streak,
     bestStreak: game.bestStreak,
   }
@@ -135,6 +137,7 @@ function publicGame(game) {
 
 function markTimedOut(game) {
   if (!game.currentPuzzle?.answered) {
+    game.lives = Math.max(0, game.lives - 1)
     game.currentPuzzle.answered = true
     game.roundsPlayed += 1
     game.streak = 0
@@ -151,6 +154,7 @@ router.post('/start', authenticatePlayer, async (request, response) => {
       round: 1,
       score: 0,
       correctAnswers: 0,
+      lives: MAX_LIVES,
       roundsPlayed: 0,
       streak: 0,
       bestStreak: 0,
@@ -204,23 +208,33 @@ router.post('/answer', authenticatePlayer, (request, response) => {
   )
   const points = correct ? 100 + secondsLeft * 2 : 0
 
-  game.currentPuzzle.answered = true
-  game.roundsPlayed += 1
   if (correct) {
+    game.currentPuzzle.answered = true
+    game.roundsPlayed += 1
     game.correctAnswers += 1
     game.score += points
+    game.lives = Math.min(MAX_LIVES, game.lives + 1)
     game.streak += 1
     game.bestStreak = Math.max(game.bestStreak, game.streak)
   } else {
+    game.lives = Math.max(0, game.lives - 1)
     game.streak = 0
+    if (game.lives > 0) {
+      game.currentPuzzle.expiresAt = Date.now() + ROUND_SECONDS * 1000
+    } else {
+      game.currentPuzzle.answered = true
+      game.roundsPlayed += 1
+    }
   }
 
   return response.status(200).json({
     correct,
     timedOut,
     points,
+    canRetry: !correct && game.lives > 0,
     score: game.score,
     correctAnswers: game.correctAnswers,
+    lives: game.lives,
     roundsPlayed: game.roundsPlayed,
     streak: game.streak,
     bestStreak: game.bestStreak,
@@ -236,7 +250,15 @@ router.post('/next', authenticatePlayer, async (request, response) => {
   }
   if (!game.currentPuzzle?.answered) {
     if (game.currentPuzzle?.expiresAt <= Date.now()) {
-      markTimedOut(game)
+      game.lives = Math.max(0, game.lives - 1)
+      game.streak = 0
+      if (game.lives > 0) {
+        game.currentPuzzle.expiresAt = Date.now() + ROUND_SECONDS * 1000
+        return response.status(200).json(publicGame(game))
+      }
+
+      game.currentPuzzle.answered = true
+      game.roundsPlayed += 1
     } else {
       return response.status(409).json({ message: 'Answer the current puzzle before continuing.' })
     }
