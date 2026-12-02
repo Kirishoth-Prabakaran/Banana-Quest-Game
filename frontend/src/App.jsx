@@ -120,7 +120,7 @@ function App() {
 
   useEffect(() => {
     if (
-      gameStatus !== 'playing' ||
+      (gameStatus !== 'playing' && gameStatus !== 'complete' && gameStatus !== 'idle') ||
       lives >= MAX_LIVES ||
       nextLifeInSeconds === null
     ) {
@@ -128,6 +128,8 @@ function App() {
     }
 
     if (nextLifeInSeconds === 0) {
+      if (gameStatus !== 'playing') return undefined
+
       let active = true
       gameApi('/status', {
         method: 'POST',
@@ -384,22 +386,22 @@ function App() {
   }
 
   async function startGame() {
-    setScore(0)
-    setCorrectAnswers(0)
-    setLives(0)
-    setNextLifeInSeconds(null)
-    setXpEarned(0)
-    setLevelCompleted(false)
-    setStreak(0)
-    setBestStreak(0)
-    setCurrentRound(1)
-    setGameId(null)
-    setGameSummaryMessage('')
+    if (lives <= 0 && nextLifeInSeconds > 0) return
+
+    const showingResults = gameStatus === 'complete'
     setGameStatus('loading')
     setGameError('')
 
     try {
       const result = await gameApi('/start', { method: 'POST' })
+      setScore(0)
+      setCorrectAnswers(0)
+      setXpEarned(0)
+      setLevelCompleted(false)
+      setStreak(0)
+      setBestStreak(0)
+      setCurrentRound(1)
+      setGameSummaryMessage('')
       setGameId(result.gameId)
       setPuzzle(result)
       setCurrentRound(result.round)
@@ -409,7 +411,8 @@ function App() {
       setRemainingTime(ROUND_SECONDS)
       setGameStatus('playing')
     } catch (error) {
-      showGameRequestError(error)
+      setGameError(error.message)
+      setGameStatus(showingResults ? 'complete' : 'error')
     }
   }
 
@@ -455,6 +458,9 @@ function App() {
         levelFailed: result.levelFailed,
         levelCompleted: result.levelCompleted,
       })
+      if (result.levelFailed) {
+        await finishGame(true)
+      }
     } catch (error) {
       setGameError(error.message)
     } finally {
@@ -536,6 +542,8 @@ function App() {
       setXpEarned(result.xpEarned || 0)
       setLevelCompleted(Boolean(result.levelCompleted))
       setLevel(result.level || level)
+      setLives(result.lives ?? lives)
+      setNextLifeInSeconds(result.nextLifeInSeconds ?? nextLifeInSeconds)
       setGameStatus(showResults ? 'complete' : 'idle')
       if (!showResults) {
         setGameId(null)
@@ -559,7 +567,7 @@ function App() {
       setGameStatus('idle')
       return
     }
-    finishGame(false)
+    finishGame(lives <= 0)
   }
 
   const isRegistering = mode === 'register'
@@ -575,6 +583,12 @@ function App() {
           <p className="dashboard-eyebrow">THE BANANA BRAIN-TEASER</p>
           <h2>Ready for the Banana Quest?</h2>
           <p>Clear five quizzes to advance from Level {dashboardStats.level}. Each correct quiz earns XP based on wrong attempts; level XP is awarded only after all five are passed. Lives carry between levels, and one recharges every 10 minutes while below the three-life limit.</p>
+          {lives <= 0 && nextLifeInSeconds !== null && (
+            <p className="game-error" role="status">
+              A life recharges in {Math.floor(nextLifeInSeconds / 60)}:
+              {String(nextLifeInSeconds % 60).padStart(2, '0')}. You need at least one life to retry this level.
+            </p>
+          )}
           <div className="game-rules">
             <span>🧩 5 quizzes per level</span>
             <span>⏱️ 30 seconds each</span>
@@ -582,8 +596,13 @@ function App() {
             <span>⭐ Levels 1–100</span>
           </div>
           {gameSummaryMessage && <p className="game-save-message">{gameSummaryMessage}</p>}
-          <button className="dashboard-play-button" onClick={startGame} type="button">
-            <span aria-hidden="true">▶</span> Start the quest
+          <button
+            className="dashboard-play-button"
+            disabled={lives <= 0 && nextLifeInSeconds !== 0}
+            onClick={startGame}
+            type="button"
+          >
+            <span aria-hidden="true">▶</span> {lives <= 0 ? 'Retry level' : 'Start the quest'}
           </button>
         </section>
       )
@@ -636,7 +655,9 @@ function App() {
             You passed <strong>{correctAnswers}</strong> of {GAME_ROUNDS} quizzes in Level {level}.
             {levelCompleted
               ? <> You earned <strong>{xpEarned} XP</strong> and unlocked Level {Math.min(100, level + 1)}.</>
-              : ' Pass all five quizzes in the same level to earn XP and advance.'}
+              : lives <= 0
+                ? ' Your level attempt ended when you ran out of lives. You can retry after at least one life recharges.'
+                : ' Pass all five quizzes in the same level to earn XP and advance.'}
           </p>
           {gameError && <p className="game-error" role="alert">{gameError}</p>}
           {gameSummaryMessage && <p className="game-save-message">{gameSummaryMessage}</p>}
@@ -651,8 +672,17 @@ function App() {
                 Retry saving
               </button>
             )}
-            <button className="dashboard-play-button" onClick={startGame} type="button">
-              Play again
+            <button
+              className="dashboard-play-button"
+              disabled={lives <= 0 && nextLifeInSeconds !== 0}
+              onClick={startGame}
+              type="button"
+            >
+              {lives <= 0
+                ? nextLifeInSeconds === 0
+                  ? 'Retry level'
+                  : `Retry in ${Math.floor((nextLifeInSeconds || 0) / 60)}:${String((nextLifeInSeconds || 0) % 60).padStart(2, '0')}`
+                : 'Play again'}
             </button>
             <button className="dashboard-secondary-button" onClick={() => setGameStatus('idle')} type="button">
               Back to game intro

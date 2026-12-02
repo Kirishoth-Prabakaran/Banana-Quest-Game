@@ -4,6 +4,9 @@ Banana Quest is a child-friendly quiz game. The first screen is an explorer
 registration page built with React and Vite. Accounts use Supabase Auth; the
 player's nickname is stored in a minimal profile row.
 
+For the complete player journey, dashboard guide, and gameplay rules, see the
+[main project README](../README.md#player-journey).
+
 ## Database setup
 
 Run [`../database/schema.sql`](../database/schema.sql) in the Supabase SQL
@@ -40,14 +43,14 @@ files.
 
 ## Banana puzzle game
 
-The Play view runs five timed quizzes per level across 100 levels. Each try
-starts with three lives. A wrong answer or timeout uses one life and allows a
+The Play view runs five timed quizzes per level across 100 levels. A new
+account starts with three lives, which are shared across attempts and stored in
+the player's profile. A wrong answer or timeout uses one life and allows a
 retry of the same quiz while lives remain; a correct answer restores one life
-up to three. Lives are shared across tries and stored in each player's profile.
-A missing life recharges every ten minutes, including while the player is away,
-up to the three-life limit. If lives run out before all five quizzes are passed,
-the level attempt ends without XP or level advancement; the player can retry
-that level after recharging a life.
+up to three. A missing life recharges every ten minutes, including while the
+player is away. When the last life is used, the level attempt ends and is saved
+as uncleared without XP or level advancement. The player can retry the same
+level after at least one life recharges.
 
 Each correctly passed quiz contributes XP based on its wrong attempts: 100 XP
 with none, 60 XP after one, 40 XP after two, and 10 XP after three or more.
@@ -64,11 +67,14 @@ the saved, XP-awarded level records.
 
 The backend fetches each puzzle from the Banana API and keeps its solution
 server-side. The frontend receives only the image URL and temporary IDs; the
-backend checks answers and calculates points. A completed level attempt is
-saved to Supabase. The dashboard displays XP, current level, completed tries,
-best streak, personal rank, and the top-ten leaderboard. Active rounds are
-held in backend memory, so a server restart ends any try that was in progress;
-saved XP, level progress, scores, and player lives remain in Supabase.
+backend checks answers and calculates points. Passing all five quizzes awards
+the pending XP and advances the level. Stopping early saves an attempt if at
+least one quiz was completed but does not award XP; stopping before a completed
+quiz creates no score record. The dashboard displays XP, current level,
+completed levels, attempts, best streak, personal rank, and the top-ten
+leaderboard. Active attempts are held in backend memory for up to two hours, so
+a server restart ends any attempt that was in progress; saved XP, level
+progress, scores, and player lives remain in Supabase.
 
 Game endpoints require the logged-in user's bearer token. The backend uses
 `SUPABASE_SECRET_KEY` for validated score writes, player-life updates, and

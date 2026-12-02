@@ -205,6 +205,14 @@ router.post('/start', authenticatePlayer, async (request, response) => {
   try {
     cleanExpiredGames()
     const lifeState = await synchronizeLives(request.player.id)
+    if (lifeState.lives < 1) {
+      return response.status(409).json({
+        message: 'A life must recharge before you can retry this level.',
+        lives: lifeState.lives,
+        nextLifeInSeconds: getLifeRechargeSeconds(lifeState),
+      })
+    }
+
     const admin = getSupabaseAdmin()
     const { data: progress, error: progressError } = await admin
       .from('profiles')
@@ -458,6 +466,7 @@ router.post('/finish', authenticatePlayer, async (request, response) => {
     game.currentPuzzle.answered = true
     game.currentPuzzle.processing = false
     game.roundsPlayed += 1
+    game.levelFailed = game.lives <= 0
     game.streak = 0
   }
 
@@ -523,6 +532,8 @@ router.post('/finish', authenticatePlayer, async (request, response) => {
       levelFailed: game.levelFailed,
       xpEarned: game.levelCompleted ? game.xpEarned : 0,
       experiencePoints,
+      lives: game.lives,
+      nextLifeInSeconds: getLifeRechargeSeconds(game),
     }
     return response.status(200).json(game.savedResult)
   } catch (error) {
