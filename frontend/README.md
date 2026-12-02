@@ -40,18 +40,33 @@ files.
 
 ## Banana puzzle game
 
-The Play view runs a five-round timed puzzle challenge. Each quest starts with
-three lives. A wrong answer or timeout uses one life and allows a retry of the
-same puzzle while lives remain; a correct answer restores one life up to three.
-When no lives remain, the player moves on to the next puzzle. The backend
-fetches each puzzle from the Banana API and keeps its solution server-side. The
-frontend receives only the image URL and temporary IDs; the backend checks
-answers and calculates points. A completed or stopped quest with at least one
-finished round is saved to Supabase. The dashboard displays cumulative score,
-level progress, completed quests, best streak, personal rank, and the top-ten
-leaderboard. Active rounds are held in backend memory, so a server restart
-ends any quest that was in progress; saved scores remain in Supabase.
+The Play view runs five timed quizzes per level across 100 levels. Each try
+starts with three lives. A wrong answer or timeout uses one life and allows a
+retry of the same quiz while lives remain; a correct answer restores one life
+up to three. Lives are shared across tries and stored in each player's profile.
+A missing life recharges every ten minutes, including while the player is away,
+up to the three-life limit. If lives run out before all five quizzes are passed,
+the level attempt ends without XP or level advancement; the player can retry
+that level after recharging a life.
+
+Each correctly passed quiz contributes XP based on its wrong attempts: 100 XP
+with none, 60 XP after one, 40 XP after two, and 10 XP after three or more.
+Quiz XP is held until all five quizzes in the level are passed. Clearing a
+level adds the earned XP to the player's total and unlocks the next level, up
+to level 100. Puzzle points are separate from XP. The dashboard and leaderboard
+rank players by XP. Step 10 of the database schema adds five fictional players
+with realistic-looking names to the leaderboard for presentation; these are
+sample entries, not real accounts, and cannot sign in.
+
+The backend fetches each puzzle from the Banana API and keeps its solution
+server-side. The frontend receives only the image URL and temporary IDs; the
+backend checks answers and calculates points. A completed level attempt is
+saved to Supabase. The dashboard displays XP, current level, completed tries,
+best streak, personal rank, and the top-ten leaderboard. Active rounds are
+held in backend memory, so a server restart ends any try that was in progress;
+saved XP, level progress, scores, and player lives remain in Supabase.
 
 Game endpoints require the logged-in user's bearer token. The backend uses
-`SUPABASE_SECRET_KEY` only for validated score writes and leaderboard queries;
-the game-score table is not directly accessible to browser clients.
+`SUPABASE_SECRET_KEY` for validated score writes, player-life updates, and
+leaderboard queries; the game-score table is not directly accessible to browser
+clients.

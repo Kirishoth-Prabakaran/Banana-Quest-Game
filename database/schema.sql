@@ -224,3 +224,219 @@ $$;
 
 revoke all on function public.get_player_rank(uuid) from public, anon, authenticated;
 grant execute on function public.get_player_rank(uuid) to service_role;
+
+-- Step 8: Add persistent lives and a server-only recharge operation.
+-- Existing installations can run this section alone after applying the
+-- original schema above.
+alter table public.profiles
+  add column if not exists lives integer not null default 3
+    check (lives between 0 and 3),
+  add column if not exists next_life_at timestamptz;
+
+create or replace function public.update_player_lives(
+  target_user_id uuid,
+  life_change integer default 0
+)
+returns table (lives integer, next_life_at timestamptz)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  player_lives integer;
+  recharge_at timestamptz;
+  now_at timestamptz := clock_timestamp();
+  elapsed_intervals integer;
+begin
+  if life_change not between -1 and 1 then
+    raise exception 'Life change must be -1, 0, or 1.';
+  end if;
+
+  select profile.lives, profile.next_life_at
+  into player_lives, recharge_at
+  from public.profiles as profile
+  where profile.id = target_user_id
+  for update;
+
+  if not found then
+    raise exception 'Player profile not found.';
+  end if;
+
+  if player_lives >= 3 then
+    recharge_at := null;
+  elsif recharge_at is not null and recharge_at <= now_at then
+    elapsed_intervals :=
+      floor(extract(epoch from (now_at - recharge_at)) / 600)::integer + 1;
+    player_lives := least(3, player_lives + elapsed_intervals);
+    recharge_at := case
+      when player_lives >= 3 then null
+      else recharge_at + make_interval(secs => elapsed_intervals * 600)
+    end;
+  end if;
+
+  if life_change < 0 then
+    player_lives := greatest(0, player_lives + life_change);
+  elsif life_change > 0 then
+    player_lives := least(3, player_lives + life_change);
+  end if;
+
+  if player_lives >= 3 then
+    recharge_at := null;
+  elsif recharge_at is null then
+    recharge_at := now_at + interval '10 minutes';
+  end if;
+
+  update public.profiles as profile
+  set lives = player_lives,
+      next_life_at = recharge_at
+  where profile.id = target_user_id;
+
+  return query select player_lives, recharge_at;
+end;
+$$;
+
+revoke all on function public.update_player_lives(uuid, integer)
+  from public, anon, authenticated;
+grant execute on function public.update_player_lives(uuid, integer)
+  to service_role;
+
+-- Step 9: Track level progression and XP independently of puzzle points.
+alter table public.profiles
+  add column if not exists current_level integer not null default 1
+    check (current_level between 1 and 100),
+  add column if not exists experience_points bigint not null default 0
+    check (experience_points >= 0);
+
+alter table public.game_scores
+  add column if not exists level_number integer not null default 1
+    check (level_number between 1 and 100),
+  add column if not exists xp_earned integer not null default 0
+    check (xp_earned between 0 and 500),
+  add column if not exists xp_awarded boolean not null default false;
+
+create or replace view public.player_rankings
+with (security_invoker = true)
+as
+select
+  scores.user_id,
+  max(scores.nickname) as nickname,
+  count(*)::integer as games_played,
+  profile.experience_points::bigint as total_score,
+  max(scores.score)::integer as best_score,
+  sum(scores.correct_answers)::integer as total_correct,
+  max(scores.best_streak)::integer as best_streak
+from public.game_scores as scores
+join public.profiles as profile on profile.id = scores.user_id
+group by scores.user_id, profile.experience_points;
+
+revoke all on table public.player_rankings from public, anon, authenticated;
+grant select on table public.player_rankings to service_role;
+
+create or replace function public.award_player_level(
+  target_user_id uuid,
+  target_game_id uuid
+)
+returns table (current_level integer, experience_points bigint)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  completed_level integer;
+  awarded_xp integer;
+  already_awarded boolean;
+  player_level integer;
+  player_xp bigint;
+begin
+  select scores.level_number, scores.xp_earned, scores.xp_awarded
+  into completed_level, awarded_xp, already_awarded
+  from public.game_scores as scores
+  where scores.game_id = target_game_id
+    and scores.user_id = target_user_id
+    and scores.rounds_played = 5
+    and scores.correct_answers = 5
+    and scores.xp_earned between 50 and 500
+  for update;
+
+  if not found then
+    raise exception 'A fully cleared level score is required.';
+  end if;
+
+  select profile.current_level, profile.experience_points
+  into player_level, player_xp
+  from public.profiles as profile
+  where profile.id = target_user_id
+  for update;
+
+  if not found then
+    raise exception 'Player profile not found.';
+  end if;
+
+  if already_awarded then
+    return query select player_level, player_xp;
+    return;
+  end if;
+
+  if player_level <> completed_level then
+    raise exception 'The completed level does not match the player level.';
+  end if;
+
+  player_xp := player_xp + awarded_xp;
+  player_level := least(100, player_level + 1);
+
+  update public.profiles as profile
+  set current_level = player_level,
+      experience_points = player_xp
+  where profile.id = target_user_id;
+
+  update public.game_scores as scores
+  set xp_awarded = true
+  where scores.game_id = target_game_id;
+
+  return query select player_level, player_xp;
+end;
+$$;
+
+revoke all on function public.award_player_level(uuid, uuid)
+  from public, anon, authenticated;
+grant execute on function public.award_player_level(uuid, uuid)
+  to service_role;
+
+-- Step 10: Add fictional sample players to the leaderboard.
+-- These names are fictional; the entries are not Auth accounts and cannot sign in.
+create or replace view public.player_rankings
+with (security_invoker = true)
+as
+select
+  scores.user_id,
+  max(scores.nickname) as nickname,
+  count(*)::integer as games_played,
+  profile.experience_points::bigint as total_score,
+  max(scores.score)::integer as best_score,
+  sum(scores.correct_answers)::integer as total_correct,
+  max(scores.best_streak)::integer as best_streak
+from public.game_scores as scores
+join public.profiles as profile on profile.id = scores.user_id
+group by scores.user_id, profile.experience_points
+
+union all
+
+select
+  sample.user_id,
+  sample.nickname,
+  sample.games_played,
+  sample.total_score,
+  sample.best_score,
+  sample.total_correct,
+  sample.best_streak
+from (
+  values
+    ('00000000-0000-4000-8000-000000000001'::uuid, 'Aria Bennett', 8, 2500::bigint, 420, 34, 5),
+    ('00000000-0000-4000-8000-000000000002'::uuid, 'Ethan Cole', 6, 1800::bigint, 360, 27, 4),
+    ('00000000-0000-4000-8000-000000000003'::uuid, 'Maya Patel', 5, 1250::bigint, 300, 21, 4),
+    ('00000000-0000-4000-8000-000000000004'::uuid, 'Liam Carter', 4, 800::bigint, 240, 16, 3),
+    ('00000000-0000-4000-8000-000000000005'::uuid, 'Sofia Reyes', 3, 450::bigint, 180, 11, 3)
+) as sample(user_id, nickname, games_played, total_score, best_score, total_correct, best_streak);
+
+revoke all on table public.player_rankings from public, anon, authenticated;
+grant select on table public.player_rankings to service_role;

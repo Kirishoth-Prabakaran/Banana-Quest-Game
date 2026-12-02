@@ -684,6 +684,24 @@
   font-size: 0.75rem;
 }
 
+.level-progress-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 18px 0;
+  color: #51455f;
+  line-height: 1.5;
+}
+
+.level-progress-copy strong {
+  font-size: 0.95rem;
+}
+
+.level-progress-copy span {
+  color: #807888;
+  font-size: 0.82rem;
+}
+
 .leaderboard-card {
   position: relative;
   display: flex;
@@ -1005,11 +1023,21 @@
 }
 
 .game-round {
-  max-width: 750px;
+  display: grid;
+  max-width: 1100px;
+  grid-template-areas:
+    "topline topline"
+    "timer timer"
+    "puzzle answers"
+    "footer footer";
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+  align-items: center;
+  gap: 20px 30px;
   margin: 0 auto;
 }
 
 .game-topline {
+  grid-area: topline;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1040,6 +1068,9 @@
 }
 
 .game-lives {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
   padding: 10px 14px;
   border-radius: 13px;
   background: #ffebeb;
@@ -1049,10 +1080,16 @@
   white-space: nowrap;
 }
 
+.game-life-countdown {
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
 .game-timer-track {
+  grid-area: timer;
   height: 10px;
   overflow: hidden;
-  margin-top: 20px;
+  margin-top: 0;
   border-radius: 999px;
   background: #f2edf3;
 }
@@ -1070,14 +1107,20 @@
 }
 
 .puzzle-image {
+  grid-area: puzzle;
   display: block;
-  width: min(100%, 550px);
-  max-height: 370px;
+  width: 100%;
+  max-height: 440px;
   object-fit: contain;
-  margin: 24px auto;
+  margin: 0 auto;
   border: 1px solid #f0edf2;
   border-radius: 15px;
   background: #fff;
+}
+
+.game-answer-form {
+  grid-area: answers;
+  width: 100%;
 }
 
 .game-answer-form fieldset {
@@ -1151,6 +1194,7 @@
 }
 
 .game-round-footer {
+  grid-area: footer;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1321,6 +1365,22 @@
 
   .dashboard-content {
     margin-top: 23px;
+  }
+
+  .game-round {
+    max-width: 750px;
+    grid-template-areas:
+      "topline"
+      "timer"
+      "puzzle"
+      "answers"
+      "footer";
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+  }
+
+  .puzzle-image {
+    max-height: 370px;
   }
 }
 

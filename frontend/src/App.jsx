@@ -15,8 +15,6 @@ const EMPTY_STATS = {
   rank: null,
   level: 1,
   levelName: 'Curious Cub',
-  xpIntoLevel: 0,
-  xpPerLevel: 500,
 }
 const EMPTY_FORM = {
   nickname: '',
@@ -106,14 +104,59 @@ function App() {
   const [puzzle, setPuzzle] = useState(null)
   const [currentRound, setCurrentRound] = useState(1)
   const [remainingTime, setRemainingTime] = useState(ROUND_SECONDS)
+  const [level, setLevel] = useState(1)
   const [selectedAnswer, setSelectedAnswer] = useState('')
   const [answerFeedback, setAnswerFeedback] = useState(null)
   const [isCheckingAnswer, setIsCheckingAnswer] = useState(false)
   const [score, setScore] = useState(0)
   const [correctAnswers, setCorrectAnswers] = useState(0)
   const [lives, setLives] = useState(MAX_LIVES)
+  const [nextLifeInSeconds, setNextLifeInSeconds] = useState(null)
+  const [xpEarned, setXpEarned] = useState(0)
+  const [levelCompleted, setLevelCompleted] = useState(false)
   const [streak, setStreak] = useState(0)
   const [bestStreak, setBestStreak] = useState(0)
+
+  useEffect(() => {
+    if (
+      gameStatus !== 'playing' ||
+      lives >= MAX_LIVES ||
+      nextLifeInSeconds === null
+    ) {
+      return undefined
+    }
+
+    if (nextLifeInSeconds === 0) {
+      let active = true
+      gameApi('/status', {
+        method: 'POST',
+        body: JSON.stringify({ gameId }),
+      })
+        .then((result) => {
+          if (!active) return
+          setLives(result.lives)
+          setNextLifeInSeconds(result.nextLifeInSeconds)
+          setGameError('')
+        })
+        .catch((error) => {
+          if (!active) return
+          setGameError(error.message)
+          setNextLifeInSeconds(5)
+        })
+
+      return () => {
+        active = false
+      }
+    }
+
+    const timer = setTimeout(() => {
+      setNextLifeInSeconds((seconds) => (
+        seconds === null ? null : Math.max(0, seconds - 1)
+      ))
+    }, 1000)
+
+    return () => clearTimeout(timer)
+  }, [gameId, gameStatus, lives, nextLifeInSeconds])
 
   useEffect(() => {
     if (recoveryToken || hasPasswordRecoveryError()) {
@@ -122,7 +165,12 @@ function App() {
   }, [recoveryToken])
 
   useEffect(() => {
-    if (gameStatus !== 'playing' || answerFeedback || isCheckingAnswer) {
+    if (
+      gameStatus !== 'playing' ||
+      answerFeedback ||
+      isCheckingAnswer ||
+      lives <= 0
+    ) {
       return undefined
     }
 
@@ -138,7 +186,7 @@ function App() {
     }, 1000)
 
     return () => clearTimeout(timer)
-  }, [answerFeedback, gameStatus, isCheckingAnswer, remainingTime])
+  }, [answerFeedback, gameStatus, isCheckingAnswer, lives, remainingTime])
 
   useEffect(() => {
     if (!player) return undefined
@@ -305,11 +353,26 @@ function App() {
         method: 'POST',
         body: JSON.stringify({ gameId }),
       })
+      if (result.levelFailed || result.levelCompleted) {
+        setLevel(result.level)
+        setScore(result.score)
+        setCorrectAnswers(result.correctAnswers)
+        setLives(result.lives)
+        setNextLifeInSeconds(result.nextLifeInSeconds)
+        setXpEarned(result.xpEarned)
+        setLevelCompleted(result.levelCompleted)
+        await finishGame(true)
+        return
+      }
       setPuzzle(result)
       setCurrentRound(result.round)
+      setLevel(result.level)
       setScore(result.score)
       setCorrectAnswers(result.correctAnswers)
       setLives(result.lives)
+      setNextLifeInSeconds(result.nextLifeInSeconds)
+      setXpEarned(result.xpEarned)
+      setLevelCompleted(result.levelCompleted)
       setStreak(result.streak)
       setBestStreak(result.bestStreak)
       setRemainingTime(ROUND_SECONDS)
@@ -322,7 +385,10 @@ function App() {
   async function startGame() {
     setScore(0)
     setCorrectAnswers(0)
-    setLives(MAX_LIVES)
+    setLives(0)
+    setNextLifeInSeconds(null)
+    setXpEarned(0)
+    setLevelCompleted(false)
     setStreak(0)
     setBestStreak(0)
     setCurrentRound(1)
@@ -336,7 +402,9 @@ function App() {
       setGameId(result.gameId)
       setPuzzle(result)
       setCurrentRound(result.round)
+      setLevel(result.level)
       setLives(result.lives)
+      setNextLifeInSeconds(result.nextLifeInSeconds)
       setRemainingTime(ROUND_SECONDS)
       setGameStatus('playing')
     } catch (error) {
@@ -371,6 +439,10 @@ function App() {
       setScore(result.score)
       setCorrectAnswers(result.correctAnswers)
       setLives(result.lives)
+      setNextLifeInSeconds(result.nextLifeInSeconds)
+      setLevel(result.level)
+      setXpEarned(result.xpEarned)
+      setLevelCompleted(result.levelCompleted)
       setStreak(result.streak)
       setBestStreak(result.bestStreak)
       setAnswerFeedback({
@@ -378,6 +450,9 @@ function App() {
         points: result.points,
         timedOut: result.timedOut,
         canRetry: result.canRetry,
+        quizXpAward: result.quizXpAward,
+        levelFailed: result.levelFailed,
+        levelCompleted: result.levelCompleted,
       })
     } catch (error) {
       setGameError(error.message)
@@ -407,9 +482,17 @@ function App() {
           }),
         })
         setLives(result.lives)
+        setNextLifeInSeconds(result.nextLifeInSeconds)
+        setLevel(result.level)
+        setXpEarned(result.xpEarned)
+        setLevelCompleted(result.levelCompleted)
         setStreak(result.streak)
         if (result.canRetry) {
           retryCurrentPuzzle()
+          return
+        }
+        if (result.levelFailed || result.levelCompleted) {
+          finishGame(true)
           return
         }
       } catch (error) {
@@ -418,6 +501,9 @@ function App() {
       } finally {
         setIsCheckingAnswer(false)
       }
+    } else if (answerFeedback?.levelFailed || answerFeedback?.levelCompleted) {
+      finishGame(true)
+      return
     } else if (answerFeedback?.canRetry) {
       retryCurrentPuzzle()
       return
@@ -440,10 +526,15 @@ function App() {
         body: JSON.stringify({ gameId }),
       })
       setGameSummaryMessage(
-        result.saved
-          ? 'Your score was saved to your explorer record.'
-          : 'Play at least one complete round to save a score.',
+        result.levelCompleted
+          ? `Level ${result.level} cleared! You earned ${result.xpEarned} XP and advanced to Level ${result.currentLevel}.`
+          : result.saved
+            ? `Level ${result.level} was not cleared. You need to pass all five quizzes to earn XP and advance.`
+            : 'Pass all five quizzes in the level to earn XP and advance.',
       )
+      setXpEarned(result.xpEarned || 0)
+      setLevelCompleted(Boolean(result.levelCompleted))
+      setLevel(result.level || level)
       setGameStatus(showResults ? 'complete' : 'idle')
       if (!showResults) {
         setGameId(null)
@@ -482,12 +573,12 @@ function App() {
           <span className="dashboard-panel-icon" aria-hidden="true">🍌</span>
           <p className="dashboard-eyebrow">THE BANANA BRAIN-TEASER</p>
           <h2>Ready for the Banana Quest?</h2>
-          <p>Solve five picture puzzles. Start with three lives, retry a quiz after a wrong answer while you have lives, and earn lives back by winning. You have 30 seconds for each attempt.</p>
+          <p>Clear five quizzes to advance from Level {dashboardStats.level}. Each correct quiz earns XP based on wrong attempts; level XP is awarded only after all five are passed. Lives carry between levels, and one recharges every 10 minutes while below the three-life limit.</p>
           <div className="game-rules">
-            <span>🧩 5 puzzles</span>
+            <span>🧩 5 quizzes per level</span>
             <span>⏱️ 30 seconds each</span>
             <span>❤️ Up to 3 lives</span>
-            <span>⭐ Up to 160 points each</span>
+            <span>⭐ Levels 1–100</span>
           </div>
           {gameSummaryMessage && <p className="game-save-message">{gameSummaryMessage}</p>}
           <button className="dashboard-play-button" onClick={startGame} type="button">
@@ -537,15 +628,20 @@ function App() {
     if (gameStatus === 'complete') {
       return (
         <section className="game-panel game-results">
-          <span className="dashboard-panel-icon" aria-hidden="true">{correctAnswers >= 3 ? '🏆' : '🌟'}</span>
-          <p className="dashboard-eyebrow">QUEST COMPLETE</p>
-          <h2>{correctAnswers >= 3 ? 'Amazing exploring!' : 'Great effort, explorer!'}</h2>
-          <p>You solved <strong>{correctAnswers}</strong> out of {GAME_ROUNDS} puzzles and earned <strong>{score}</strong> points.</p>
+          <span className="dashboard-panel-icon" aria-hidden="true">{levelCompleted ? '🏆' : '🌟'}</span>
+          <p className="dashboard-eyebrow">{levelCompleted ? 'LEVEL CLEARED' : 'LEVEL NOT CLEARED'}</p>
+          <h2>{levelCompleted ? 'Level complete!' : 'Keep practicing, explorer!'}</h2>
+          <p>
+            You passed <strong>{correctAnswers}</strong> of {GAME_ROUNDS} quizzes in Level {level}.
+            {levelCompleted
+              ? <> You earned <strong>{xpEarned} XP</strong> and unlocked Level {Math.min(100, level + 1)}.</>
+              : ' Pass all five quizzes in the same level to earn XP and advance.'}
+          </p>
           {gameError && <p className="game-error" role="alert">{gameError}</p>}
           {gameSummaryMessage && <p className="game-save-message">{gameSummaryMessage}</p>}
           <div className="game-result-stats">
-            <div><strong>{score}</strong><span>Total points</span></div>
-            <div><strong>{correctAnswers}/{GAME_ROUNDS}</strong><span>Correct answers</span></div>
+            <div><strong>{xpEarned}</strong><span>XP earned</span></div>
+            <div><strong>{correctAnswers}/{GAME_ROUNDS}</strong><span>Quizzes passed</span></div>
             <div><strong>{bestStreak}</strong><span>Best streak</span></div>
           </div>
           <div className="game-result-actions">
@@ -572,13 +668,19 @@ function App() {
         <div className="game-topline">
           <div>
             <p className="dashboard-eyebrow">BANANA BRAIN-TEASER</p>
-            <h2>Round {currentRound} <span>of {GAME_ROUNDS}</span></h2>
+            <h2>Level {level} <span>· Quiz {currentRound} of {GAME_ROUNDS}</span></h2>
           </div>
           <div aria-label={`Current score: ${score} points`} className="game-score">
             <span>⭐</span> {score}
           </div>
           <div aria-label={`${lives} lives remaining`} className="game-lives">
             <span aria-hidden="true">❤️</span> {lives}/{MAX_LIVES} lives
+            {lives < MAX_LIVES && nextLifeInSeconds !== null && (
+              <span className="game-life-countdown">
+                Next life in {Math.floor(nextLifeInSeconds / 60)}:
+                {String(nextLifeInSeconds % 60).padStart(2, '0')}
+              </span>
+            )}
           </div>
         </div>
 
@@ -602,7 +704,7 @@ function App() {
         )}
 
         <form className="game-answer-form" onSubmit={submitPuzzleAnswer}>
-          <fieldset disabled={Boolean(answerFeedback) || isCheckingAnswer}>
+          <fieldset disabled={Boolean(answerFeedback) || isCheckingAnswer || lives <= 0}>
             <legend>Which number completes the puzzle?</legend>
             <div className="answer-choices">
               {ANSWER_CHOICES.map((answer) => (
@@ -618,14 +720,20 @@ function App() {
               ))}
             </div>
           </fieldset>
+          {lives <= 0 && nextLifeInSeconds !== null && (
+            <p className="game-error" role="status">
+              No lives left. A life recharges in {Math.floor(nextLifeInSeconds / 60)}:
+              {String(nextLifeInSeconds % 60).padStart(2, '0')}. You can continue this quiz when it recharges.
+            </p>
+          )}
           {gameError && <p className="game-error" role="alert">{gameError}</p>}
           {answerFeedback && (
             <p aria-live="polite" className={`answer-feedback${answerFeedback.correct ? ' correct' : ' incorrect'}`}>
               {answerFeedback.timedOut
                 ? 'Time’s up!'
                 : answerFeedback.correct
-                  ? `Correct! You earned ${answerFeedback.points} points. ${lives < MAX_LIVES ? 'You gained a life.' : 'You are at the life limit.'}`
-                  : `Not quite! ${lives} ${lives === 1 ? 'life' : 'lives'} remaining.`}
+                  ? `Correct! +${answerFeedback.quizXpAward} level XP (awarded when all 5 quizzes are passed).`
+                  : `Not quite. No XP for this attempt. ${lives} ${lives === 1 ? 'life' : 'lives'} remaining.`}
             </p>
           )}
           {answerFeedback ? (
@@ -635,21 +743,29 @@ function App() {
               onClick={continueGame}
               type="button"
             >
-              {answerFeedback.canRetry
-                ? 'Retry this quiz'
-                : answerFeedback.timedOut && lives > 1
-                  ? 'Use a life and retry'
-                  : currentRound === GAME_ROUNDS
-                    ? 'See your results'
-                    : 'Next puzzle'}
+              {answerFeedback.levelFailed
+                ? 'See level results'
+                : answerFeedback.levelCompleted
+                  ? 'Finish level and claim XP'
+                  : answerFeedback.canRetry
+                    ? 'Retry this quiz'
+                    : answerFeedback.timedOut && lives > 1
+                      ? 'Use a life and retry'
+                      : currentRound === GAME_ROUNDS
+                        ? 'See your results'
+                        : 'Next puzzle'}
             </button>
           ) : (
             <button
               className="dashboard-play-button game-action-button"
-              disabled={selectedAnswer === '' || isCheckingAnswer || remainingTime === 0}
+              disabled={selectedAnswer === '' || isCheckingAnswer || remainingTime === 0 || lives <= 0}
               type="submit"
             >
-              {isCheckingAnswer ? 'Checking answer...' : 'Lock in answer'}
+              {lives <= 0
+                ? 'Waiting for a life...'
+                : isCheckingAnswer
+                  ? 'Checking answer...'
+                  : 'Lock in answer'}
             </button>
           )}
         </form>
@@ -678,7 +794,7 @@ function App() {
               Refresh
             </button>
           </div>
-          <p className="leaderboard-description">Players are ranked by their total points from saved quests.</p>
+          <p className="leaderboard-description">Players are ranked by XP earned from fully clearing levels.</p>
           {dashboardLoading ? (
             <p className="dashboard-load-message">Loading explorer rankings...</p>
           ) : dashboardError ? (
@@ -686,7 +802,7 @@ function App() {
           ) : leaderboard.length === 0 ? (
             <div className="leaderboard-empty">
               <span aria-hidden="true">🌱</span>
-              <p>No scores yet. Finish a Banana Quest to claim the first spot!</p>
+              <p>No scores yet. Clear a level to claim the first spot!</p>
               <button className="dashboard-play-button" onClick={() => setDashboardView('play')} type="button">
                 Play a quiz
               </button>
@@ -698,9 +814,9 @@ function App() {
                   <tr>
                     <th scope="col">Rank</th>
                     <th scope="col">Explorer</th>
-                    <th scope="col">Quests</th>
+                    <th scope="col">Level tries</th>
                     <th scope="col">Correct</th>
-                    <th scope="col">Total score</th>
+                    <th scope="col">Total XP</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -740,12 +856,12 @@ function App() {
             <strong>Level {dashboardStats.level} · {dashboardStats.levelName}</strong>
           </div>
           <div className="profile-detail">
-            <span>Quests completed</span>
+            <span>Level attempts</span>
             <strong>{dashboardStats.gamesPlayed}</strong>
           </div>
           <div className="profile-detail">
-            <span>Total score</span>
-            <strong>{dashboardStats.totalScore} points</strong>
+            <span>Total XP</span>
+            <strong>{dashboardStats.totalScore} XP</strong>
           </div>
           <div className="profile-detail">
             <span>Leaderboard rank</span>
@@ -761,23 +877,13 @@ function App() {
           <span className="dashboard-panel-icon" aria-hidden="true">⭐</span>
           <p className="dashboard-eyebrow">YOUR LEARNING JOURNEY</p>
           <h2>Level {dashboardStats.level}: {dashboardStats.levelName}</h2>
-          <p>You have earned {dashboardStats.totalScore} total points across {dashboardStats.gamesPlayed} quests.</p>
+          <p>You have earned {dashboardStats.totalScore} XP. Pass all five quizzes in this level to unlock the next level and receive its XP.</p>
           <div className="progress-label">
-            <span>Progress to level {dashboardStats.level + 1}</span>
-            <strong>{dashboardStats.xpIntoLevel} / {dashboardStats.xpPerLevel} XP</strong>
-          </div>
-          <div
-            aria-label={`${Math.round((dashboardStats.xpIntoLevel / dashboardStats.xpPerLevel) * 100)} percent progress toward next level`}
-            className="progress-track"
-            role="progressbar"
-            aria-valuemax={dashboardStats.xpPerLevel}
-            aria-valuemin="0"
-            aria-valuenow={dashboardStats.xpIntoLevel}
-          >
-            <span className="progress-fill" style={{ width: `${(dashboardStats.xpIntoLevel / dashboardStats.xpPerLevel) * 100}%` }} />
+            <span>Maximum level</span>
+            <strong>100</strong>
           </div>
           <p className="progress-caption">
-            {dashboardStats.rank ? `You are ranked #${dashboardStats.rank} on the leaderboard.` : 'Finish a quest to earn your first ranking!'}
+            {dashboardStats.rank ? `You are ranked #${dashboardStats.rank} by XP on the leaderboard.` : 'Clear a level to earn XP and get ranked!'}
           </p>
         </section>
       )
@@ -812,11 +918,11 @@ function App() {
           </article>
           <article className="dashboard-stat-card">
             <span className="stat-icon quiz-icon" aria-hidden="true">🧩</span>
-            <div><p>QUIZZES PLAYED</p><strong>{dashboardStats.gamesPlayed}</strong><span>{dashboardStats.rank ? `Leaderboard rank #${dashboardStats.rank}` : 'Finish a quest to be ranked'}</span></div>
+            <div><p>LEVEL ATTEMPTS</p><strong>{dashboardStats.gamesPlayed}</strong><span>{dashboardStats.rank ? `Leaderboard rank #${dashboardStats.rank}` : 'Clear a level to be ranked'}</span></div>
           </article>
           <article className="dashboard-stat-card">
             <span className="stat-icon star-icon" aria-hidden="true">✨</span>
-            <div><p>TOTAL SCORE</p><strong>{dashboardStats.totalScore}</strong><span>Best quest: {dashboardStats.bestScore} points</span></div>
+            <div><p>TOTAL XP</p><strong>{dashboardStats.totalScore}</strong><span>Best quest: {dashboardStats.bestScore} points</span></div>
           </article>
         </section>
         <section className="dashboard-lower-grid">
@@ -825,16 +931,9 @@ function App() {
               <div><p className="dashboard-eyebrow">KEEP GROWING</p><h2>Level progress</h2></div>
               <span className="level-chip">LEVEL {dashboardStats.level}</span>
             </div>
-            <div className="progress-label"><span>XP to next level</span><strong>{dashboardStats.xpIntoLevel} / {dashboardStats.xpPerLevel} XP</strong></div>
-            <div
-              aria-label={`${Math.round((dashboardStats.xpIntoLevel / dashboardStats.xpPerLevel) * 100)} percent progress toward next level`}
-              className="progress-track"
-              role="progressbar"
-              aria-valuemax={dashboardStats.xpPerLevel}
-              aria-valuemin="0"
-              aria-valuenow={dashboardStats.xpIntoLevel}
-            >
-              <span className="progress-fill" style={{ width: `${(dashboardStats.xpIntoLevel / dashboardStats.xpPerLevel) * 100}%` }} />
+            <div className="level-progress-copy">
+              <strong>Pass all 5 quizzes in Level {dashboardStats.level}</strong>
+              <span>Earn XP for correct answers and unlock the next level.</span>
             </div>
             <p className="progress-caption">Best streak: {dashboardStats.bestStreak} correct in a row.</p>
           </article>

@@ -8,8 +8,29 @@ const BANANA_API_URL = 'https://marcconrad.com/uob/banana/api.php?out=json&base6
 const GAME_ROUNDS = 5
 const ROUND_SECONDS = 30
 const MAX_LIVES = 3
+const MAX_LEVEL = 100
 const GAME_LIFETIME_MS = 2 * 60 * 60 * 1000
 const activeGames = new Map()
+
+function getQuizXpReward(wrongAnswers) {
+  if (wrongAnswers === 0) return 100
+  if (wrongAnswers === 1) return 60
+  if (wrongAnswers === 2) return 40
+  return 10
+}
+
+function getLevelName(level) {
+  if (level >= 100) return 'Banana Legend'
+  if (level >= 75) return 'Banana Master'
+  if (level >= 50) return 'Puzzle Champion'
+  if (level >= 25) return 'Puzzle Pro'
+  if (level >= 10) return 'Quick Thinker'
+  if (level >= 5) return 'Bright Explorer'
+  if (level >= 4) return 'Puzzle Pro'
+  if (level >= 3) return 'Quick Thinker'
+  if (level >= 2) return 'Bright Explorer'
+  return 'Curious Cub'
+}
 
 async function authenticatePlayer(request, response, next) {
   const authorization = request.get('authorization') || ''
@@ -95,6 +116,46 @@ function getOwnedGame(request, response) {
   return game
 }
 
+async function synchronizeLives(gameOrUserId, lifeChange = 0) {
+  const userId = typeof gameOrUserId === 'string' ? gameOrUserId : gameOrUserId.userId
+  const admin = getSupabaseAdmin()
+  const { data, error } = await admin.rpc('update_player_lives', {
+    target_user_id: userId,
+    life_change: lifeChange,
+  })
+
+  if (error) throw error
+
+  const lifeState = Array.isArray(data) ? data[0] : data
+  if (
+    !lifeState ||
+    !Number.isInteger(lifeState.lives) ||
+    lifeState.lives < 0 ||
+    lifeState.lives > MAX_LIVES
+  ) {
+    throw new Error('Supabase returned an invalid player life state.')
+  }
+
+  const nextLifeAt = lifeState.next_life_at
+    ? Date.parse(lifeState.next_life_at)
+    : null
+  if (nextLifeAt !== null && !Number.isFinite(nextLifeAt)) {
+    throw new Error('Supabase returned an invalid life recharge time.')
+  }
+
+  const synchronizedState = { lives: lifeState.lives, nextLifeAt }
+  if (typeof gameOrUserId !== 'string') {
+    Object.assign(gameOrUserId, synchronizedState)
+  }
+  return synchronizedState
+}
+
+function getLifeRechargeSeconds(game) {
+  return game.nextLifeAt === null || game.nextLifeAt === undefined
+    ? null
+    : Math.max(0, Math.ceil((game.nextLifeAt - Date.now()) / 1000))
+}
+
 function getSafeNickname(user) {
   const nickname = user.user_metadata?.nickname
   if (
@@ -125,36 +186,51 @@ function publicGame(game) {
     gameId: game.id,
     puzzleId: game.currentPuzzle.id,
     question: game.currentPuzzle.question,
-    round: game.roundsPlayed + 1,
+    round: game.levelFailed ? game.roundsPlayed : game.roundsPlayed + 1,
     rounds: GAME_ROUNDS,
+    level: game.level,
     score: game.score,
     correctAnswers: game.correctAnswers,
     lives: game.lives,
+    nextLifeInSeconds: getLifeRechargeSeconds(game),
+    xpEarned: game.xpEarned,
+    levelFailed: game.levelFailed,
+    levelCompleted: game.levelCompleted,
     streak: game.streak,
     bestStreak: game.bestStreak,
-  }
-}
-
-function markTimedOut(game) {
-  if (!game.currentPuzzle?.answered) {
-    game.lives = Math.max(0, game.lives - 1)
-    game.currentPuzzle.answered = true
-    game.roundsPlayed += 1
-    game.streak = 0
   }
 }
 
 router.post('/start', authenticatePlayer, async (request, response) => {
   try {
     cleanExpiredGames()
+    const lifeState = await synchronizeLives(request.player.id)
+    const admin = getSupabaseAdmin()
+    const { data: progress, error: progressError } = await admin
+      .from('profiles')
+      .select('current_level')
+      .eq('id', request.player.id)
+      .single()
+
+    if (progressError) throw progressError
+    if (!Number.isInteger(progress.current_level) || progress.current_level < 1 || progress.current_level > MAX_LEVEL) {
+      throw new Error('Supabase returned an invalid player level.')
+    }
+
     const game = {
       id: randomUUID(),
       userId: request.player.id,
       nickname: getSafeNickname(request.player),
+      level: progress.current_level,
       round: 1,
       score: 0,
       correctAnswers: 0,
-      lives: MAX_LIVES,
+      xpEarned: 0,
+      currentQuizWrongAnswers: 0,
+      levelFailed: false,
+      levelCompleted: false,
+      lives: lifeState.lives,
+      nextLifeAt: lifeState.nextLifeAt,
       roundsPlayed: 0,
       streak: 0,
       bestStreak: 0,
@@ -170,12 +246,12 @@ router.post('/start', authenticatePlayer, async (request, response) => {
   } catch (error) {
     console.error('Could not start a Banana Quest:', error.message)
     return response.status(502).json({
-      message: 'We could not load a puzzle right now. Please try again.',
+      message: 'We could not start the quest. Check the Supabase setup and try again.',
     })
   }
 })
 
-router.post('/answer', authenticatePlayer, (request, response) => {
+router.post('/answer', authenticatePlayer, async (request, response) => {
   const game = getOwnedGame(request, response)
   if (!game) return
 
@@ -196,10 +272,11 @@ router.post('/answer', authenticatePlayer, (request, response) => {
       message: 'That puzzle is no longer active. Load the next puzzle to continue.',
     })
   }
-  if (game.currentPuzzle.answered) {
+  if (game.currentPuzzle.answered || game.currentPuzzle.processing) {
     return response.status(409).json({ message: 'This puzzle has already been answered.' })
   }
 
+  game.currentPuzzle.processing = true
   const timedOut = game.currentPuzzle.expiresAt <= Date.now()
   const correct = !timedOut && answer === game.currentPuzzle.solution
   const secondsLeft = Math.max(
@@ -208,22 +285,47 @@ router.post('/answer', authenticatePlayer, (request, response) => {
   )
   const points = correct ? 100 + secondsLeft * 2 : 0
 
+  try {
+    await synchronizeLives(game)
+    if (game.lives <= 0) {
+      game.currentPuzzle.processing = false
+      return response.status(409).json({
+        message: 'You are out of lives. Wait for one to recharge before answering.',
+      })
+    }
+    await synchronizeLives(game, correct ? 1 : -1)
+  } catch (error) {
+    game.currentPuzzle.processing = false
+    console.error('Could not update player lives:', error.message)
+    return response.status(503).json({
+      message: 'We could not update your lives. Check the Supabase setup and try again.',
+    })
+  }
+
   if (correct) {
     game.currentPuzzle.answered = true
+    game.currentPuzzle.processing = false
     game.roundsPlayed += 1
     game.correctAnswers += 1
     game.score += points
-    game.lives = Math.min(MAX_LIVES, game.lives + 1)
+    game.currentQuizXp = getQuizXpReward(game.currentQuizWrongAnswers)
+    game.xpEarned += game.currentQuizXp
+    game.currentQuizWrongAnswers = 0
+    game.levelCompleted =
+      game.roundsPlayed === GAME_ROUNDS &&
+      game.correctAnswers === GAME_ROUNDS
     game.streak += 1
     game.bestStreak = Math.max(game.bestStreak, game.streak)
   } else {
-    game.lives = Math.max(0, game.lives - 1)
+    game.currentPuzzle.processing = false
+    game.currentQuizWrongAnswers += 1
     game.streak = 0
     if (game.lives > 0) {
       game.currentPuzzle.expiresAt = Date.now() + ROUND_SECONDS * 1000
     } else {
       game.currentPuzzle.answered = true
       game.roundsPlayed += 1
+      game.levelFailed = true
     }
   }
 
@@ -232,13 +334,42 @@ router.post('/answer', authenticatePlayer, (request, response) => {
     timedOut,
     points,
     canRetry: !correct && game.lives > 0,
+    quizXpAward: correct ? game.currentQuizXp : 0,
     score: game.score,
     correctAnswers: game.correctAnswers,
     lives: game.lives,
+    nextLifeInSeconds: getLifeRechargeSeconds(game),
+    xpEarned: game.xpEarned,
+    levelFailed: game.levelFailed,
+    levelCompleted: game.levelCompleted,
+    level: game.level,
     roundsPlayed: game.roundsPlayed,
     streak: game.streak,
     bestStreak: game.bestStreak,
   })
+})
+
+router.post('/status', authenticatePlayer, async (request, response) => {
+  const game = getOwnedGame(request, response)
+  if (!game) return
+
+  if (game.finished) {
+    return response.status(409).json({ message: 'This quest has already been saved.' })
+  }
+
+  try {
+    const wasOutOfLives = game.lives <= 0
+    await synchronizeLives(game)
+    if (wasOutOfLives && game.lives > 0 && game.currentPuzzle && !game.currentPuzzle.answered) {
+      game.currentPuzzle.expiresAt = Date.now() + ROUND_SECONDS * 1000
+    }
+    return response.status(200).json(publicGame(game))
+  } catch (error) {
+    console.error('Could not refresh player lives:', error.message)
+    return response.status(503).json({
+      message: 'We could not refresh your lives. Check the Supabase setup and try again.',
+    })
+  }
 })
 
 router.post('/next', authenticatePlayer, async (request, response) => {
@@ -248,22 +379,43 @@ router.post('/next', authenticatePlayer, async (request, response) => {
   if (game.finished) {
     return response.status(409).json({ message: 'This quest has already been saved.' })
   }
+  if (game.levelFailed || game.levelCompleted) {
+    return response.status(409).json({ message: 'This level attempt is complete. Save the result to continue.' })
+  }
   if (!game.currentPuzzle?.answered) {
+    if (game.currentPuzzle?.processing) {
+      return response.status(409).json({ message: 'The current puzzle is still being processed.' })
+    }
     if (game.currentPuzzle?.expiresAt <= Date.now()) {
-      game.lives = Math.max(0, game.lives - 1)
+      game.currentPuzzle.processing = true
+      try {
+        await synchronizeLives(game, -1)
+      } catch (error) {
+        game.currentPuzzle.processing = false
+        console.error('Could not update player lives:', error.message)
+        return response.status(503).json({
+          message: 'We could not update your lives. Check the Supabase setup and try again.',
+        })
+      }
       game.streak = 0
       if (game.lives > 0) {
+        game.currentQuizWrongAnswers += 1
         game.currentPuzzle.expiresAt = Date.now() + ROUND_SECONDS * 1000
+        game.currentPuzzle.processing = false
         return response.status(200).json(publicGame(game))
       }
 
       game.currentPuzzle.answered = true
+      game.currentPuzzle.processing = false
       game.roundsPlayed += 1
+      game.currentQuizWrongAnswers += 1
+      game.levelFailed = true
+      return response.status(200).json(publicGame(game))
     } else {
       return response.status(409).json({ message: 'Answer the current puzzle before continuing.' })
     }
   }
-  if (game.roundsPlayed >= GAME_ROUNDS) {
+  if (game.roundsPlayed >= GAME_ROUNDS || game.levelCompleted) {
     return response.status(409).json({ message: 'All five rounds are complete. Save your results.' })
   }
 
@@ -285,12 +437,28 @@ router.post('/finish', authenticatePlayer, async (request, response) => {
   if (game.finished) {
     return response.status(200).json(game.savedResult)
   }
+  if (game.currentPuzzle?.processing) {
+    return response.status(409).json({ message: 'The current puzzle is still being processed.' })
+  }
   if (
     game.currentPuzzle &&
     !game.currentPuzzle.answered &&
     game.currentPuzzle.expiresAt <= Date.now()
   ) {
-    markTimedOut(game)
+    game.currentPuzzle.processing = true
+    try {
+      await synchronizeLives(game, -1)
+    } catch (error) {
+      game.currentPuzzle.processing = false
+      console.error('Could not update player lives:', error.message)
+      return response.status(503).json({
+        message: 'We could not update your lives. Check the Supabase setup and try again.',
+      })
+    }
+    game.currentPuzzle.answered = true
+    game.currentPuzzle.processing = false
+    game.roundsPlayed += 1
+    game.streak = 0
   }
 
   if (game.roundsPlayed === 0) {
@@ -310,12 +478,37 @@ router.post('/finish', authenticatePlayer, async (request, response) => {
         correct_answers: game.correctAnswers,
         rounds_played: game.roundsPlayed,
         best_streak: game.bestStreak,
+        level_number: game.level,
+        xp_earned: game.levelCompleted ? game.xpEarned : 0,
         created_at: game.startedAt,
       },
       { onConflict: 'game_id' },
     )
 
     if (error) throw error
+
+    let currentLevel = game.level
+    let experiencePoints = null
+    if (game.levelCompleted) {
+      const { data: progress, error: progressError } = await admin.rpc(
+        'award_player_level',
+        {
+          target_user_id: game.userId,
+          target_game_id: game.id,
+        },
+      )
+      if (progressError) throw progressError
+      const awardedProgress = Array.isArray(progress) ? progress[0] : progress
+      if (
+        !awardedProgress ||
+        !Number.isInteger(awardedProgress.current_level) ||
+        !Number.isFinite(Number(awardedProgress.experience_points))
+      ) {
+        throw new Error('Supabase returned invalid level progression data.')
+      }
+      currentLevel = awardedProgress.current_level
+      experiencePoints = Number(awardedProgress.experience_points)
+    }
 
     game.finished = true
     game.savedResult = {
@@ -324,6 +517,12 @@ router.post('/finish', authenticatePlayer, async (request, response) => {
       correctAnswers: game.correctAnswers,
       roundsPlayed: game.roundsPlayed,
       bestStreak: game.bestStreak,
+      level: game.level,
+      currentLevel,
+      levelCompleted: game.levelCompleted,
+      levelFailed: game.levelFailed,
+      xpEarned: game.levelCompleted ? game.xpEarned : 0,
+      experiencePoints,
     }
     return response.status(200).json(game.savedResult)
   } catch (error) {
@@ -337,21 +536,26 @@ router.post('/finish', authenticatePlayer, async (request, response) => {
 router.get('/stats', authenticatePlayer, async (request, response) => {
   try {
     const admin = getSupabaseAdmin()
-    const [statsResult, rankResult] = await Promise.all([
+    const [statsResult, rankResult, profileResult] = await Promise.all([
       admin
         .from('player_rankings')
         .select('games_played,total_score,best_score,total_correct,best_streak')
         .eq('user_id', request.player.id)
         .maybeSingle(),
       admin.rpc('get_player_rank', { target_user_id: request.player.id }),
+      admin
+        .from('profiles')
+        .select('current_level,experience_points')
+        .eq('id', request.player.id)
+        .single(),
     ])
 
     if (statsResult.error) throw statsResult.error
     if (rankResult.error) throw rankResult.error
+    if (profileResult.error) throw profileResult.error
 
-    const totalScore = Number(statsResult.data?.total_score || 0)
-    const level = Math.floor(totalScore / 500) + 1
-    const xpIntoLevel = totalScore % 500
+    const totalScore = Number(profileResult.data.experience_points)
+    const level = profileResult.data.current_level
     return response.status(200).json({
       gamesPlayed: Number(statsResult.data?.games_played || 0),
       totalScore,
@@ -360,18 +564,7 @@ router.get('/stats', authenticatePlayer, async (request, response) => {
       bestStreak: Number(statsResult.data?.best_streak || 0),
       rank: rankResult.data == null ? null : Number(rankResult.data),
       level,
-      levelName:
-        level >= 5
-          ? 'Banana Master'
-          : level === 4
-            ? 'Puzzle Pro'
-            : level === 3
-              ? 'Quick Thinker'
-              : level === 2
-                ? 'Bright Explorer'
-                : 'Curious Cub',
-      xpIntoLevel,
-      xpPerLevel: 500,
+      levelName: getLevelName(level),
     })
   } catch (error) {
     console.error('Could not load explorer stats:', error.message)
