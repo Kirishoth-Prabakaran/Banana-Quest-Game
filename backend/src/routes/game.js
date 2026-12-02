@@ -536,7 +536,7 @@ router.post('/finish', authenticatePlayer, async (request, response) => {
 router.get('/stats', authenticatePlayer, async (request, response) => {
   try {
     const admin = getSupabaseAdmin()
-    const [statsResult, rankResult, profileResult] = await Promise.all([
+    const [statsResult, rankResult, profileResult, completedLevelsResult] = await Promise.all([
       admin
         .from('player_rankings')
         .select('games_played,total_score,best_score,total_correct,best_streak')
@@ -548,14 +548,35 @@ router.get('/stats', authenticatePlayer, async (request, response) => {
         .select('current_level,experience_points')
         .eq('id', request.player.id)
         .single(),
+      admin
+        .from('game_scores')
+        .select('level_number')
+        .eq('user_id', request.player.id)
+        .eq('xp_awarded', true),
     ])
 
     if (statsResult.error) throw statsResult.error
     if (rankResult.error) throw rankResult.error
     if (profileResult.error) throw profileResult.error
+    if (completedLevelsResult.error) throw completedLevelsResult.error
+    if (!Array.isArray(completedLevelsResult.data)) {
+      throw new Error('Supabase returned invalid completed level data.')
+    }
 
     const totalScore = Number(profileResult.data.experience_points)
     const level = profileResult.data.current_level
+    if (!Number.isInteger(level) || level < 1 || level > MAX_LEVEL) {
+      throw new Error('Supabase returned an invalid player level.')
+    }
+    const completedLevels = [...new Set(
+      completedLevelsResult.data
+        .map((entry) => entry.level_number)
+        .filter((completedLevel) => (
+          Number.isInteger(completedLevel) &&
+          completedLevel >= 1 &&
+          completedLevel <= MAX_LEVEL
+        )),
+    )]
     return response.status(200).json({
       gamesPlayed: Number(statsResult.data?.games_played || 0),
       totalScore,
@@ -565,6 +586,7 @@ router.get('/stats', authenticatePlayer, async (request, response) => {
       rank: rankResult.data == null ? null : Number(rankResult.data),
       level,
       levelName: getLevelName(level),
+      completedLevels,
     })
   } catch (error) {
     console.error('Could not load explorer stats:', error.message)

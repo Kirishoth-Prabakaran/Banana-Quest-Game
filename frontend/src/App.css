@@ -960,6 +960,93 @@
   width: min(100%, 500px);
 }
 
+.level-grid-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  margin: 20px 0 14px;
+  color: #716979;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.level-grid-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.level-status-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.level-status-dot.completed {
+  background: #64ae79;
+}
+
+.level-status-dot.available {
+  background: #f1bd45;
+}
+
+.level-status-dot.locked {
+  background: #c9c4ce;
+}
+
+.level-grid {
+  display: grid;
+  width: 100%;
+  max-width: 860px;
+  margin: 0;
+  padding: 0;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: 9px;
+  list-style: none;
+}
+
+.level-grid-item {
+  display: flex;
+  min-width: 0;
+  min-height: 62px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  border: 1px solid transparent;
+  border-radius: 13px;
+  font-weight: 900;
+}
+
+.level-grid-item.completed {
+  border-color: #cce6d2;
+  background: #eff8f0;
+  color: #34774a;
+}
+
+.level-grid-item.available {
+  border-color: #edcc75;
+  background: #fff6d8;
+  color: #875e0c;
+  box-shadow: 0 0 0 2px rgba(241, 189, 69, 0.13);
+}
+
+.level-grid-item.locked {
+  border-color: #eeebf0;
+  background: #f6f4f7;
+  color: #9c96a3;
+}
+
+.level-grid-number {
+  font-size: 0.9rem;
+  line-height: 1;
+}
+
+.level-grid-state {
+  font-size: 0.65rem;
+  line-height: 1;
+}
+
 .game-panel {
   min-width: 0;
   padding: clamp(24px, 5vw, 42px);
@@ -1367,6 +1454,15 @@
     margin-top: 23px;
   }
 
+  .level-grid {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+    gap: 7px;
+  }
+
+  .level-grid-item {
+    min-height: 56px;
+  }
+
   .game-round {
     max-width: 750px;
     grid-template-areas:
@@ -1470,6 +1566,16 @@
 
   .dashboard-content {
     margin-top: 18px;
+  }
+
+  .level-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 7px;
+  }
+
+  .level-grid-item {
+    min-height: 50px;
+    border-radius: 10px;
   }
 
   .game-panel {

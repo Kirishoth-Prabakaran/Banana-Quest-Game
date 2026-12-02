@@ -15,6 +15,7 @@ const EMPTY_STATS = {
   rank: null,
   level: 1,
   levelName: 'Curious Cub',
+  completedLevels: [],
 }
 const EMPTY_FORM = {
   nickname: '',
@@ -872,16 +873,47 @@ function App() {
     }
 
     if (dashboardView === 'levels') {
+      const completedLevels = new Set(dashboardStats.completedLevels)
+      const levels = Array.from({ length: 100 }, (_, index) => {
+        const levelNumber = index + 1
+        const completed = completedLevels.has(levelNumber) || levelNumber < dashboardStats.level
+        const available = !completed && levelNumber === dashboardStats.level
+        const state = completed ? 'completed' : available ? 'available' : 'locked'
+
+        return { levelNumber, state }
+      })
+      const completedCount = levels.filter(({ state }) => state === 'completed').length
+
       return (
         <section className="dashboard-panel levels-panel">
           <span className="dashboard-panel-icon" aria-hidden="true">⭐</span>
           <p className="dashboard-eyebrow">YOUR LEARNING JOURNEY</p>
           <h2>Level {dashboardStats.level}: {dashboardStats.levelName}</h2>
-          <p>You have earned {dashboardStats.totalScore} XP. Pass all five quizzes in this level to unlock the next level and receive its XP.</p>
+          <p>You have earned {dashboardStats.totalScore} XP. Pass all five quizzes in an available level to finish it and unlock the next one.</p>
           <div className="progress-label">
-            <span>Maximum level</span>
-            <strong>100</strong>
+            <span>Completed levels</span>
+            <strong>{completedCount} / 100</strong>
           </div>
+          <div aria-label="Level status" className="level-grid-legend">
+            <span><i className="level-status-dot completed" />Completed</span>
+            <span><i className="level-status-dot available" />Available</span>
+            <span><i className="level-status-dot locked" />Locked</span>
+          </div>
+          <ol aria-label="All 100 levels" className="level-grid">
+            {levels.map(({ levelNumber, state }) => (
+              <li
+                aria-label={`Level ${levelNumber}: ${state}`}
+                className={`level-grid-item ${state}`}
+                key={levelNumber}
+                title={`Level ${levelNumber}: ${state}`}
+              >
+                <span className="level-grid-number">{levelNumber}</span>
+                <span aria-hidden="true" className="level-grid-state">
+                  {state === 'completed' ? '✓' : state === 'locked' ? '🔒' : '●'}
+                </span>
+              </li>
+            ))}
+          </ol>
           <p className="progress-caption">
             {dashboardStats.rank ? `You are ranked #${dashboardStats.rank} by XP on the leaderboard.` : 'Clear a level to earn XP and get ranked!'}
           </p>

@@ -58,6 +58,10 @@ rank players by XP. Step 10 of the database schema adds five fictional players
 with realistic-looking names to the leaderboard for presentation; these are
 sample entries, not real accounts, and cannot sign in.
 
+The Levels dashboard shows all 100 levels in a grid, marking finished levels,
+the currently available level, and locked levels. Finished status is based on
+the saved, XP-awarded level records.
+
 The backend fetches each puzzle from the Banana API and keeps its solution
 server-side. The frontend receives only the image URL and temporary IDs; the
 backend checks answers and calculates points. A completed level attempt is
